@@ -1,0 +1,73 @@
+# agent-gateway 网关部署（APISIX + etcd，组 11 端到端集成环境）
+#
+# 用法：
+#   cd deploy && docker compose up -d
+#   网关入口 :19080，Admin API :19180（仅开发/e2e 用，生产须收敛）
+#   Dashboard UI :19000（admin/admin，可选服务，默认随栈启动）
+#   路由注册：sh register_routes.sh（经 Admin API 写入 etcd）
+#
+# 与 YiBot（standalone + routes.yaml）的差异：本环境必须 etcd 模式——
+#   1) APISIX config_provider=etcd（路由存 etcd，经 Admin API 管理）
+#   2) agent-gateway 插件经 core.etcd.get 动态下发策略/凭证
+#      （/apisix/agent_gateway/{policy,credentials}/{mcp_id}）
+#   3) etcd 需 ETCD_ENABLE_V2=true（core.etcd v2 兼容）
+#   4) config.yaml 挂载不可加 :ro——APISIX 启动会写回 instance_id
+# mock MCP 上游 = 同 APISIX 实例的 serverless 路由（/mock/mcp/*）
+#
+# 环境变量（可在 deploy/.env 覆盖，作用于 register_routes.sh）：
+#   CP_URL  Java 控制面地址（默认 http://host.docker.internal:18081，
+#           宿主 bootRun 启动；8081 被 rmqbroker 占用故用 18081）
+
+services:
+  etcd:
+    image: bitnami/etcd:3.5.16
+    container_name: agent-gw-etcd
+    restart: unless-stopped
+    environment:
+      - ALLOW_NONE_AUTHENTICATION=yes
+      - ETCD_ADVERTISE_CLIENT_URLS=http://etcd:2379
+      - ETCD_LISTEN_CLIENT_URLS=http://0.0.0.0:2379
+      - ETCD_ENABLE_V2=true
+    volumes:
+      - etcd_data:/bitnami/etcd
+    networks:
+      - agent-gw
+
+  apisix:
+    image: apache/apisix:3.19.0-debian
+    container_name: agent-gw-apisix
+    restart: unless-stopped
+    depends_on:
+      - etcd
+    volumes:
+      # 数据面纯逻辑核心 → APISIX deps lua path（require("src.json") 等可解析）
+      - ../gateway-plugins/src:/usr/local/apisix/deps/share/lua/5.1/src:ro
+      # APISIX 插件壳（模块级接口；注意文件名必须用横线）
+      # 改动后需 docker compose restart apisix（Lua require 缓存在 worker 内存）
+      - ./apisix_plugins/agent-gateway.lua:/usr/local/apisix/apisix/plugins/agent-gateway.lua:ro
+      # APISIX 启动会写回 instance_id，需可写挂载（不可 :ro）
+      - ./apisix/config.yaml:/usr/local/apisix/conf/config.yaml
+    ports:
+      - "19080:9080"  # 网关入口 /agent/v1/*（宿主 19080）
+      - "19180:9180"  # Admin API（register_routes.sh / e2e 用；生产收敛）
+    networks:
+      - agent-gw
+
+  # APISIX Dashboard：无需独立容器——APISIX 3.13+ 官方镜像已内置新版
+  # Dashboard（React UI，随 APISIX 同版本发布，无独立版本号），直接访问：
+  #   http://127.0.0.1:19180/ui/   （与 Admin API 同端口、同鉴权，
+  #   登录填 config.yaml deployment.admin.admin_key 中的 key）
+  # 依据官方 NOTICE（github.com/apache/apisix-dashboard/releases/tag/notice）：
+  # 独立 dashboard 3.0.1 是旧发布模式最后一版、仅配套 APISIX 3.0；
+  # 新版自 APISIX 3.13 起嵌入镜像本体，UI 与 Admin API schema 严格同版。
+  # 复杂变更仍以 register_routes.sh（Admin API）为准。
+
+  # SSE mock 上游（11.2）：宿主 python3 sse_mock.py（9001），
+  # 容器经 host.docker.internal:9001 访问（见 register_routes.sh）
+
+volumes:
+  etcd_data:
+
+networks:
+  agent-gw:
+    driver: bridge

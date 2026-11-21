@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0
+                             https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-parent</artifactId>
+    <version>3.3.4</version>
+    <relativePath/>
+  </parent>
+
+  <groupId>com.dubhehub</groupId>
+  <artifactId>dubhehub-parent</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <name>dubhehub-parent</name>
+  <description>DubheHub Agent Gateway 聚合工程（多模块父 POM）</description>
+
+  <!--
+    聚合范围说明：
+    - agent-gateway-control : Java 17 + Spring Boot 控制面（Maven 模块）
+    - gateway-plugins       : Lua 5.4 插件（测试：cd gateway-plugins && lua tests/run.lua）
+    - deploy / openspec     : 部署脚本与规格文档，不参与构建
+  -->
+  <modules>
+    <module>agent-gateway-control</module>
+  </modules>
+
+  <properties>
+    <java.version>17</java.version>
+  </properties>
+
+  <!-- 仓库统一在父 POM 声明：aliyun 优先、central 兜底，全部子模块继承 -->
+  <repositories>
+    <repository>
+      <id>aliyun-public</id>
+      <url>https://maven.aliyun.com/repository/public</url>
+    </repository>
+  </repositories>
+  <pluginRepositories>
+    <pluginRepository>
+      <id>aliyun-public</id>
+      <url>https://maven.aliyun.com/repository/public</url>
+    </pluginRepository>
+  </pluginRepositories>
+</project>

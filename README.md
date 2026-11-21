@@ -1,0 +1,163 @@
+# DubheHub — Agent 统一网关中台
+
+> 收口**全部业务流量**的 AI 中台：MCP 工具调用（JWT + Scope 行级权限 + 凭证即焚）、
+> SSE 流式对话（心跳/双通道取消）、业务路由鉴权（身份头注入）与流量治理
+> （多维限流/熔断/重试），配控制面（集市/权限/凭证托管/审计/计量）。
+>
+> **已接入业务**：YiBot（多 Agent 医疗问诊，Python/LangGraph）· mcp-servers（MCP 工具服务器，Java/SpringAI）· Chatte（前端）
+
+| 维度 | 数据 |
+|---|---|
+| 架构 | APISIX 数据面（Lua 插件链）+ SpringBoot 控制面（etcd 配置下发） |
+| 流量模式 | `mcp` / `sse` / `sse_cancel` / `auth` 四模式单插件 |
+| 测试基线 | 数据面 **109/109**（Lua 纯逻辑核心）· 控制面 **96/96**（JUnit5） |
+| 生产路由 | `register_prod_routes.sh` 五组路由（R20-R25），零 mock |
+
+---
+
+## 1. 整体架构（四端拓扑）
+
+```
+Chatte 前端 :5173
+ │ Bearer {用户access(HS256·K, sub+scopes)}          ┌────────────────────────┐
+ ├──────────────────────────────────────────────────▶│  DubheHub APISIX :19080 │
+ │ ②SSE 对话    ③业务接口(/user /chat /rag)          │  （唯一流量入口）        │
+ │                                                  └─────┬──────────────┬───┘
+YiBot 后端 :8000（LangGraph 多 Agent）                      │              │
+ │ Bearer {agent-token} + X-On-Behalf-Of {用户access}       │ ①mcp         │
+ ├─────────────────────────────────────────────────────────┘              │
+ │（①MCP 工具调用：agent-token 服务身份 + OBO 用户委托）                    ▼
+ │                                                  ┌────────────────────┐
+ │ 网关鉴权透传（X-User-Id 注入）◀──②③路由转发──────│ agent-gateway 插件链 │
+ ▼                                                  └────────────────────┘
+mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
+ ▲
+ └── Nacos 服务注册 ──▶ 网关 Nacos discovery（多实例分流/健康检查/故障摘除）
+
+控制面 agent-gateway-control :18081（内网：IP 白名单 + X-Internal-Token）
+ ├ 工具集市注册 → GatewayConfigSync → etcd(/apisix/agent_gateway/policy/{mcpId})
+ ├ agent-token 签发（HS256/K）· 凭证信封托管（KMS data key 即焚解密）
+ ├ L2 高危写在线裁决（fail-safe）· 审计哈希链 · Token 计量接收
+ └ MySQL(Flyway) · etcd · Redis（限流共享计数）
+```
+
+**核心设计**：控制面/数据面分离——管控变更只写 etcd 热加载（流量零重启）；
+数据面到控制面的同步调用（L2 裁决/凭证解密）仅在必要路径且有 fail-safe 兜底。
+
+## 2. 四类流量模式（单插件 agent-gateway.lua）
+
+| 模式 | 路由（生产） | 插件链行为 | 上游 |
+|---|---|---|---|
+| **mcp** | `/agent/v1/mcp/yibot-tools*` | JWT 验签 → JSON-RPC 校验 → 限流（Redis）→ 熔断 → **Scope 权限 L1 本地/L2 在线** → 凭证信封解密注入（即焚）→ Nacos discovery 转发 → 响应兜底脱敏 → 审计 | mcp-servers |
+| **sse** | `/agent/v1/chat/completions` | 验签 → 用户维度并发上限 → 建流（心跳 `: keepalive` / idle 按最后 chunk 计 / 总超时）→ chunk **零改写透传** → 脏分片过滤 | YiBot OpenAI 端点 |
+| **sse_cancel** | `/agent/v1/chat/cancel` | 幂等取消：TCP 断连感知 + cancel API 共享取消通道，上游仅收到一次有效取消，`stream.terminated` 标准化收尾 | YiBot cancel |
+| **auth** | `/user/* /chat/* /rag/*` | 验签 → Redis 用户维度限流 → **剥离外部伪造 X-User-Id → 注入网关身份头**（X-User-Id / X-User-Scopes）→ 透传 | YiBot 业务路由 |
+
+直通路由（`/user/login`、`/user/token/refresh`）：免鉴权 + IP 限流防撞库。
+
+## 3. 统一身份契约（一份令牌全链路）
+
+**网关根密钥 K** 三处同源（网关路由 `jwt_secret` / YiBot `JWT_SECRET` / 控制面 `AGENT_GW_JWT_SECRET`），全部 HS256：
+
+| 令牌 | 签发方 | claims | 用途 |
+|---|---|---|---|
+| 用户 access | **YiBot `/user/login`**（升格 session-service 角色） | `sub` + `scopes` + type/jti/exp（30min） | 前端 → 网关全部路由；refresh 独立密钥不经网关 |
+| agent-token | 控制面 `/internal/agent/token` | `sub=agentId` + `scopes` + exp | YiBot 后端 → 网关 MCP 路由（服务身份） |
+
+**OBO 行级数据权限**：网关将用户 access 原样透传 YiBot → YiBot 调 MCP 时放入 `X-On-Behalf-Of` → 网关同密钥验签，数据权限以用户 scopes 为准：
+```
+用户 A（scopes 含 rights:A:read）经 OBO 调 get_right_list(userId=A) → 200
+                                                      (userId=B) → 403 AUTHZ_SCOPE_MISS
+```
+被注入操纵的 Agent 伪造资源 ID 无法通过——期望 scope 由网关从注册元数据构造，不由调用方声明。
+
+**吊销即时性分工**：网关无状态验签不查黑名单（设计如此）→ YiBot 复核层（jti 黑名单 + DB 禁用）在采纳网关身份头时仍执行，登出/封号即时生效。
+
+## 4. 数据面：插件链全景（Lua 5.4，零外部依赖，纯逻辑可测）
+
+| 模块 | 职责 |
+|---|---|
+| `jwt_scope_auth.lua` | HS256 验签 + scopes 提取 + OBO 委托（同密钥验用户令牌） |
+| `prompt_guard.lua` | Prompt 注入/越狱/违规拦截（规则热更新） |
+| `payload_validate.lua` | OpenAI chat 参数 / JSON-RPC 2.0 结构校验 |
+| `gov_ratelimit.lua` | 多维令牌桶（**memory 后端**，测试/单机） |
+| `gov_ratelimit_redis.lua` | **Redis 后端**：服务端 lua 脚本原子 refill+take（单 key 一次 RTT，多 worker 共享）；故障 fail-open 放行并告警；与 memory 后端语义逐点等价（测试断言） |
+| `circuit_breaker.lua` | 三态熔断（open/half_open/closed，mcp_id 维度错误率） |
+| `retry_governor.lua` | 重试白名单（仅 retriable 幂等读；高危写零重试）+ 指数退避 |
+| `scope_authz.lua` | Scope 构造（owner_param 顶层替换）+ 三段通配匹配 + L1 本地/L2 转在线（fail-safe 拒绝） |
+| `policy_cache.lua` | 策略缓存（版本防旧覆新 + TTL + etcd watch 失效） |
+| `credential_inject.lua` | 凭证双通道注入（Header / params._meta）+ **调用完成即焚**（内存零残留、日志脱敏） |
+| `mask_json.lua` / `async_mask_detector.lua` | JSON 字段级兜底脱敏 / SSE 流旁路敏感检测（零改写，命中告警不阻断） |
+| `sse_governance.lua` | 心跳/idle/总超时/双通道取消/并发保护/脏分片过滤/灰度按新连接 |
+| `obs_trace.lua` | traceId 贯穿 + span/counter/audit 埋点（log 阶段批量上报控制面） |
+| `apisix_agent_gateway.lua` | 编排核心：四模式分发 + 审计 + 凭证即焚 + **auth 模式身份头注入（防伪造）** + SSE 用户维度并发 |
+
+## 5. 控制面：五大域 + unify-gateway 增量（SpringBoot 3 / MyBatis / Flyway）
+
+| 域 | 能力 |
+|---|---|
+| registry | MCP 集市：工具注册（scope 模板语法 + owner_param 存在性校验）· 能力集市 `GET /internal/capability/list?agentId=`（仅 RBAC 授权工具） |
+| authz | L2 在线裁决 `/internal/authz/check`（fail-safe）· 策略版本管理 · **etcd 配置下发** |
+| vault | 凭证信封加密（KMS data key 内存持有，`credential/get` 调用瞬间解密、不缓存不落日志）· 双版本轮换/吊销 |
+| audit | 哈希链防篡改（AuditHasher/ChainVerifier）· 独立存储 · 零敏感明文入库 |
+| flow | 限流/熔断/重试/灰度规则管理 + 推送 |
+| **unify-gateway 增量** | `EtcdConfigStore`（jetcd txn mod_revision 防旧覆新 + watch + 故障只读降级）· `GatewayConfigSyncService`（t_mcp_tool 聚合 → `/apisix/agent_gateway/policy/{mcpId}`，工具注册事件触发）· `AgentTokenController`（HS256/K 签发 + 审计留痕）· `MeteringController`（Token 用量幂等累加接收）· `t_mcp_tool.risk_level` 工具级风险列（1=L1 / 2=L2） |
+
+## 6. 生产缺口补齐记录（G1-G6 全部交付）
+
+| # | 缺口 | 交付物 |
+|---|---|---|
+| G1 | ConfigStore 仅内存 | `EtcdConfigStore`（@Primary 条件装配 `dubhehub.etcd.enabled`） |
+| G2 | 策略推送键与网关读取不对齐 | `GatewayConfigSyncService` 推新键（网关 policy_loader 直读路径） |
+| G3 | 无 agent-token 签发 | `AgentTokenController`（手写 HS256，格式与数据面验签逐字段对齐） |
+| G4 | 上游服务名特殊连字符 | mcp-servers 服务名规范化 + APISIX discovery 对齐 |
+| G5 | 限流 worker 内存态 | Redis 后端（原子脚本 + 语义等价断言 + fail-open） |
+| G6 | SSE 并发 agent 粒度 | 用户维度优先（OBO 下按真实用户计数） |
+
+## 7. 快速开始
+
+```bash
+# 1) 数据面（etcd + APISIX，配置含 nacos discovery）
+cd deploy && docker compose up -d
+
+# 2) 控制面（MySQL dubhe_hub + Flyway 自动迁移；密钥经环境变量注入）
+AGENT_GW_JWT_SECRET=<K> AGENT_GW_INTERNAL_TOKEN=<强随机> \
+AGENT_GW_ETCD_ENABLED=true AGENT_GW_ETCD_ENDPOINTS=http://127.0.0.1:2379 \
+../mvnw spring-boot:run -pl agent-gateway-control
+
+# 3) 一次性注册（6 工具元数据 + 凭证托管 + agent-token 签发，见 YiBot 仓库
+#    openspec/changes/unify-gateway/tasks.md §8 注册动作）
+
+# 4) 生产路由（五组，零 mock；密钥 K 与控制面同源）
+CP_URL=http://host.docker.internal:18081 INTERNAL_TOKEN=... JWT_SECRET=... \
+REDIS_HOST=host.docker.internal sh register_prod_routes.sh
+```
+
+**测试**：`cd gateway-plugins && lua tests/run.lua`（109/109）· `./mvnw test`（96/96）。
+时钟/RNG/HTTP/Redis 客户端一律注入，不依赖真实时间与网络。
+
+## 8. 标准化错误码
+
+| HTTP | code | 场景 |
+|---|---|---|
+| 401 | `JWT_MISSING / JWT_EXPIRED / JWT_BAD_SIGNATURE` | Token 缺失/过期/签名非法 |
+| 400 | `MCP_PAYLOAD_INVALID` | JSON-RPC 2.0 报文畸形 |
+| 403 | `PROMPT_GUARD_BLOCKED / TOOL_NOT_AUTHORIZED / AUTHZ_SCOPE_MISS / SCOPE_BUILD_FAILED / AUTHZ_L2_DENIED / AUTHZ_UNAVAILABLE` | 风控拦截 / RBAC 默认拒绝 / scope 不命中 / 构造失败 / L2 拒绝 / 裁决面不可达 fail-safe |
+| 429 | `RATE_LIMITED / CONN_LIMIT` | 限流（含 retry_after）/ SSE 并发超限 |
+| 503 | `CIRCUIT_OPEN` | 熔断打开快速失败 |
+
+## 9. 路线图
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| 组 6-10 | 插件链九大能力域 | ✅ TDD 全绿 |
+| 组 11 | 真实 APISIX e2e + **unify-gateway 生产接入**（三仓库落地，YiBot 263 / mcp-servers 41 全绿） | ✅ 代码交付 |
+| W8 联调 | e2e_unified 21 场景 + 发布切换（tag pre-gateway-unify → Chatte 切网关 → 删除收尾） | ⏳ 待执行 |
+| P2 | Token 配额看板 / 网关侧配额拦截 | 规划 |
+| P3 | 流量镜像 / 故障注入 | 规划 |
+
+## 相关文档
+
+- 设计方案全文：[`Agent网关方案.md`](./Agent网关方案.md)（数据库模型/容量规划/监控告警）
+- 三方对接方案：YiBot 仓库 [`网关对接改造.md`](../YiBot/网关对接改造.md)（含代码级事实索引）
+- 变更管理：[`openspec/changes/`](./openspec/changes/)

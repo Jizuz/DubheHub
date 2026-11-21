@@ -1,0 +1,116 @@
+#!/bin/sh
+# unify-gateway 生产路由注册（unify-gateway 任务 11）：
+# 五组路由 = MCP 工具通道（Nacos discovery）+ SSE 对话 + 取消 + 免鉴权登录/续期直通 + 业务 auth 透传。
+# 前置：deploy/docker-compose.yml 环境已启动（apisix:19080/19180, etcd）；
+#       控制面已部署且完成一次性注册（6 工具 / 凭证 / agent-token）。
+# 环境变量（默认值为本地联调值，生产必须覆盖）：
+#   CP_URL          控制面地址（默认 http://host.docker.internal:18081）
+#   INTERNAL_TOKEN  控制面内部令牌（/internal/* X-Internal-Token）
+#   JWT_SECRET      网关根密钥 K（与 YiBot JWT_SECRET、控制面 AGENT_GW_JWT_SECRET 同源）
+#   CRED_ID         MCP 凭证标识（控制面凭证托管 credId，如 cred-mcp-tools-001）
+#   REDIS_HOST/PORT/PASSWORD  限流共享计数 Redis（YiBot 既有 Redis）
+set -e
+ADMIN=http://127.0.0.1:19180/apisix/admin
+KEY=edd1c9f034335f136f87ad84b625c8f1
+CP_URL="${CP_URL:-http://host.docker.internal:18081}"
+INTERNAL_TOKEN="${INTERNAL_TOKEN:?INTERNAL_TOKEN 必须提供}"
+JWT_SECRET="${JWT_SECRET:?JWT_SECRET(根密钥 K) 必须提供}"
+CRED_ID="${CRED_ID:-cred-mcp-tools-001}"
+REDIS_HOST="${REDIS_HOST:-host.docker.internal}"
+REDIS_PORT="${REDIS_PORT:-6379}"
+REDIS_PASSWORD="${REDIS_PASSWORD:-}"
+YIBOT_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"host.docker.internal","port":8000,"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
+MCP_UPSTREAM='{"type":"roundrobin","discovery_type":"nacos","service_name":"mcp-tool-server","discovery_args":{"namespace_name":"public","group_name":"DEFAULT_GROUP"},"checks":{"active":{"type":"http","http_path":"/actuator/health","healthy":{"interval":5,"successes":2},"unhealthy":{"interval":3,"failures":2}},"passive":{"unhealthy":{"http_failures":3,"tcp_failures":3}}},"timeout":{"connect":3,"send":10,"read":10}}'
+REDIS_PART="${REDIS_PASSWORD:+\"password\":\"${REDIS_PASSWORD}\",}"
+
+echo "== R20 MCP 工具通道：mode=mcp + Nacos discovery + 控制面真实链路 =="
+curl -s -X PUT "$ADMIN/routes/20" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
+  "uri": "/agent/v1/mcp/yibot-tools*",
+  "plugins": {
+    "proxy-rewrite": { "uri": "/gateway/mcp" },
+    "agent-gateway": {
+      "mode": "mcp",
+      "jwt_secret": "'"$JWT_SECRET"'",
+      "mcp_id": "mcp-yibot-tools",
+      "policy_from_etcd": true,
+      "policy_ttl": 30,
+      "control_plane_url": "'"$CP_URL"'",
+      "internal_token": "'"$INTERNAL_TOKEN"'",
+      "cred_id": "'"$CRED_ID"'",
+      "backend": "redis",
+      "redis_host": "'"$REDIS_HOST"'",
+      "redis_port": '"$REDIS_PORT"',
+      '"$REDIS_PART"'
+      "rate": 60, "burst": 100,
+      "default_timeout": 10
+    }
+  },
+  "upstream": '"$MCP_UPSTREAM"'
+}'
+echo
+
+echo "== R21 SSE 对话：mode=sse → YiBot OpenAI 兼容端点 =="
+curl -s -X PUT "$ADMIN/routes/21" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
+  "uri": "/agent/v1/chat/completions",
+  "plugins": {
+    "agent-gateway": {
+      "mode": "sse",
+      "jwt_secret": "'"$JWT_SECRET"'",
+      "mcp_id": "mcp-sse-yibot",
+      "sse_per_user": 2,
+      "sse_heartbeat_interval": 15,
+      "sse_idle_timeout": 60,
+      "sse_total_timeout": 300
+    }
+  },
+  "upstream": '"$YIBOT_UPSTREAM"'
+}'
+echo
+
+echo "== R22 SSE 取消：mode=sse_cancel =="
+curl -s -X PUT "$ADMIN/routes/22" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
+  "uri": "/agent/v1/chat/cancel*",
+  "plugins": {
+    "agent-gateway": {
+      "mode": "sse_cancel",
+      "jwt_secret": "'"$JWT_SECRET"'",
+      "mcp_id": "mcp-sse-cancel-yibot"
+    }
+  },
+  "upstream": '"$YIBOT_UPSTREAM"'
+}'
+echo
+
+echo "== R23 登录/续期直通：免鉴权（无 agent-gateway）+ IP 限流 =="
+for PAIR in "23:/user/login" "24:/user/token/refresh"; do
+  ID="${PAIR%%:*}"; URI="${PAIR#*:}"
+  curl -s -X PUT "$ADMIN/routes/$ID" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
+  "uri": "'"$URI"'",
+  "plugins": {
+    "limit-count": { "count": 20, "time_window": 60, "key": "remote_addr", "rejected_code": 429 }
+  },
+  "upstream": '"$YIBOT_UPSTREAM"'
+}'
+  echo
+done
+
+echo "== R25 业务 auth 透传：/user/* /chat/* /rag/* =="
+curl -s -X PUT "$ADMIN/routes/25" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
+  "uri": "/*",
+  "uris": ["/user/*", "/chat/*", "/rag/*"],
+  "plugins": {
+    "agent-gateway": {
+      "mode": "auth",
+      "jwt_secret": "'"$JWT_SECRET"'",
+      "mcp_id": "mcp-auth-yibot",
+      "backend": "redis",
+      "redis_host": "'"$REDIS_HOST"'",
+      "redis_port": '"$REDIS_PORT"',
+      '"$REDIS_PART"'
+      "rate": 120, "burst": 40
+    }
+  },
+  "upstream": '"$YIBOT_UPSTREAM"'
+}'
+echo
+echo "== 生产路由注册完成（R20-R25）=="

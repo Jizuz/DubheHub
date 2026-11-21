@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<configuration>
+    <!-- 明文擦洗兜底：所有日志输出经 %scrubbedMsg，凭证形态内容被抹除为 *** -->
+    <conversionRule conversionWord="scrubbedMsg"
+                    converterClass="com.dubhehub.agentgateway.vault.CredentialLogScrubber"/>
+
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %scrubbedMsg%n
+            </pattern>
+        </encoder>
+    </appender>
+
+    <root level="INFO">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>
