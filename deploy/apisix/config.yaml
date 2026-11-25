@@ -162,6 +162,10 @@ plugins:
 - serverless-pre-function
 - response-rewrite
 - proxy-rewrite
+# unify-gateway：CORS 收敛至网关（浏览器路由统一挂 cors；预检由插件直接应答）
+- cors
+# 登录/续期直通路由 IP 限流（register_prod_routes.sh R23/R24）
+- limit-count
 stream_plugins:
 - ip-restriction
 - limit-conn

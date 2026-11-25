@@ -43,6 +43,26 @@ class ToolMetadataValidatorTest {
         assertDoesNotThrow(() -> validator.validateScopeTemplate("ehr:rec-1:read"));
     }
 
+    // ---- unify-gateway：无资源归属工具的通配资源段（如天气/门店/知识库检索）----
+    // 预期 scope 中的 * 只能被 claims 中的字面 * 命中（网关 scope_matches 语义），
+    // 用于"不绑定具体资源、任何持有对应域通配权限方可调用"的工具声明。
+
+    @Test
+    void acceptsWildcardResourceSegmentForNonOwnedTools() {
+        assertDoesNotThrow(() -> validator.validateScopeTemplate("weather:*:read"),
+                "无资源归属工具（天气）应允许通配资源段");
+        assertDoesNotThrow(() -> validator.validateScopeTemplate("store:*:read"));
+        assertDoesNotThrow(() -> validator.validateScopeTemplate("kb:*:read"));
+        assertDoesNotThrow(() -> validator.validateScopeTemplate("rights:*:write"),
+                "L2 高危写（资源粒度由在线裁决细化）应允许通配资源段");
+    }
+
+    @Test
+    void acceptsWildcardResourceInCommaSeparatedList() {
+        assertDoesNotThrow(() -> validator.validateRequiredScopes(
+                "weather:*:read,store:*:read"));
+    }
+
     @Test
     void acceptsOwnerPlaceholderOnlyInResourceSegment() {
         assertDoesNotThrow(() -> validator.validateScopeTemplate("ehr:{owner}:read"));

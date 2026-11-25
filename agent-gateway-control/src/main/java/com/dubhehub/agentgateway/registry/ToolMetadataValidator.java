@@ -52,7 +52,12 @@ public class ToolMetadataValidator {
     }
 
     private boolean isResourceSegment(String segment) {
-        return OWNER_PLACEHOLDER.equals(segment) || segment.matches(SEGMENT);
+        // unify-gateway：`*` 允许作为 resource 段——无资源归属工具（weather:*:read）
+        // 与 L2 高危写（rights:*:write，资源粒度由在线裁决细化）的声明形态；
+        // 网关侧该通配仅被 claims 中的字面 * 命中（scope_matches 语义）
+        return OWNER_PLACEHOLDER.equals(segment)
+                || "*".equals(segment)
+                || segment.matches(SEGMENT);
     }
 
     /** 校验逗号分隔的多个 scope 模板。 */

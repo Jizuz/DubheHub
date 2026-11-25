@@ -28,6 +28,9 @@ services:
       - ETCD_ADVERTISE_CLIENT_URLS=http://etcd:2379
       - ETCD_LISTEN_CLIENT_URLS=http://0.0.0.0:2379
       - ETCD_ENABLE_V2=true
+    # unify-gateway（D1）：宿主控制面（bootRun）经此端口访问 etcd 配置下发
+    ports:
+      - "12379:2379"
     volumes:
       - etcd_data:/bitnami/etcd
     networks:

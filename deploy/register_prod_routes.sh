@@ -19,6 +19,16 @@ CRED_ID="${CRED_ID:-cred-mcp-tools-001}"
 REDIS_HOST="${REDIS_HOST:-host.docker.internal}"
 REDIS_PORT="${REDIS_PORT:-6379}"
 REDIS_PASSWORD="${REDIS_PASSWORD:-}"
+# unify-gateway：CORS 收敛至网关（YiBot 中间件已删除）——预检 OPTIONS 由 cors 插件直接应答
+CORS_ALLOW_ORIGINS="${CORS_ALLOW_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}"
+# 浏览器路由（SSE/登录直通/业务 auth）统一挂 cors 插件；MCP 路由为服务间调用不挂
+CORS_PLUGIN='"cors": {
+      "allow_origins": "'"$CORS_ALLOW_ORIGINS"'",
+      "allow_methods": "GET,POST,PUT,DELETE,OPTIONS",
+      "allow_headers": "Authorization,Content-Type,X-Request-Id,X-Stream-Id",
+      "expose_headers": "X-Trace-Id",
+      "max_age": 3600
+    },'
 YIBOT_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"host.docker.internal","port":8000,"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
 MCP_UPSTREAM='{"type":"roundrobin","discovery_type":"nacos","service_name":"mcp-tool-server","discovery_args":{"namespace_name":"public","group_name":"DEFAULT_GROUP"},"checks":{"active":{"type":"http","http_path":"/actuator/health","healthy":{"interval":5,"successes":2},"unhealthy":{"interval":3,"failures":2}},"passive":{"unhealthy":{"http_failures":3,"tcp_failures":3}}},"timeout":{"connect":3,"send":10,"read":10}}'
 REDIS_PART="${REDIS_PASSWORD:+\"password\":\"${REDIS_PASSWORD}\",}"
@@ -53,6 +63,7 @@ echo "== R21 SSE 对话：mode=sse → YiBot OpenAI 兼容端点 =="
 curl -s -X PUT "$ADMIN/routes/21" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
   "uri": "/agent/v1/chat/completions",
   "plugins": {
+    '"$CORS_PLUGIN"'
     "agent-gateway": {
       "mode": "sse",
       "jwt_secret": "'"$JWT_SECRET"'",
@@ -71,6 +82,7 @@ echo "== R22 SSE 取消：mode=sse_cancel =="
 curl -s -X PUT "$ADMIN/routes/22" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
   "uri": "/agent/v1/chat/cancel*",
   "plugins": {
+    '"$CORS_PLUGIN"'
     "agent-gateway": {
       "mode": "sse_cancel",
       "jwt_secret": "'"$JWT_SECRET"'",
@@ -87,6 +99,7 @@ for PAIR in "23:/user/login" "24:/user/token/refresh"; do
   curl -s -X PUT "$ADMIN/routes/$ID" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
   "uri": "'"$URI"'",
   "plugins": {
+    '"$CORS_PLUGIN"'
     "limit-count": { "count": 20, "time_window": 60, "key": "remote_addr", "rejected_code": 429 }
   },
   "upstream": '"$YIBOT_UPSTREAM"'
@@ -96,9 +109,9 @@ done
 
 echo "== R25 业务 auth 透传：/user/* /chat/* /rag/* =="
 curl -s -X PUT "$ADMIN/routes/25" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
-  "uri": "/*",
   "uris": ["/user/*", "/chat/*", "/rag/*"],
   "plugins": {
+    '"$CORS_PLUGIN"'
     "agent-gateway": {
       "mode": "auth",
       "jwt_secret": "'"$JWT_SECRET"'",

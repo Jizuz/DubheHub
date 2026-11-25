@@ -24,17 +24,17 @@ agent-gateway:
   # unify-gateway：agent-token 签发根密钥 K（与网关路由 jwt_secret、YiBot JWT_SECRET 三处同源；
   # 生产由环境变量注入，默认空 = 签发端点 fail-fast，不影响其他端点）
   jwt:
-    secret: ${AGENT_GW_JWT_SECRET:}
+    secret: e61ffe40a2fd5ed45429735012a1634f1643b7b22c01dddfac2f8a53c47a6ad0
 
 # unify-gateway：/internal/* 内网隔离生产配置（IP 白名单 + 内部令牌双校验）
 internal:
   access:
-    token: ${AGENT_GW_INTERNAL_TOKEN:}          # 生产必配强随机；未配置时跳过 token 校验（开发模式）
-    allow-ips: ${AGENT_GW_INTERNAL_ALLOW_IPS:127.0.0.1,::1}  # 生产追加 APISIX 容器网段
+    token: 188817e9643d2fb1a13c88e2cda4421a          # 生产必配强随机；未配置时跳过 token 校验（开发模式）
+    allow-ips: 127.0.0.1,::1,172.16.0.0/12  # 生产追加 APISIX 容器网段
     trust-forwarded: false                      # 不信任 X-Forwarded-For（直连拓扑）
 
 # unify-gateway（G1）：etcd 配置下发存储；enabled=true 时 EtcdConfigStore @Primary 覆盖内存实现
 dubhehub:
   etcd:
-    enabled: ${AGENT_GW_ETCD_ENABLED:false}
-    endpoints: ${AGENT_GW_ETCD_ENDPOINTS:http://127.0.0.1:2379}
+    enabled: true
+    endpoints: http://127.0.0.1:12379

@@ -4,6 +4,9 @@ import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 
+import java.text.SimpleDateFormat;
+import java.util.Date;
+
 /**
  * Agent 网关控制面（agent-gateway-control）。
  *
@@ -16,5 +19,6 @@ public class AgentGatewayControlApplication {
 
     public static void main(String[] args) {
         SpringApplication.run(AgentGatewayControlApplication.class, args);
+        System.out.println(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(new Date()) + " Agent Gateway server started!");
     }
 }
