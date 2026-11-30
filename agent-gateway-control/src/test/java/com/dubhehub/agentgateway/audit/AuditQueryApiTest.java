@@ -21,7 +21,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * tasks 4.5（红）：无删除/修改通道（audit-S4）+ 只读检索与链校验告警接口。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+                // /internal/* 的内部令牌校验：测试置空（= 开发模式不校验），否则全部被拦成 401
+                "internal.access.token="
+        })
 class AuditQueryApiTest {
 
     @Autowired

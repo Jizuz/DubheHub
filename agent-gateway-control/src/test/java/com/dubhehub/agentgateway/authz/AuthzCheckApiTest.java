@@ -20,7 +20,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * tasks 3.1（红）：POST /internal/authz/check 契约与裁决分支
  * （authz-S4 在线裁决通过 / authz-S5 在线裁决拒绝）。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+                // /internal/* 的内部令牌校验：测试置空（= 开发模式不校验），否则全部被拦成 401
+                "internal.access.token="
+        })
 class AuthzCheckApiTest {
 
     private static final String AGENT = "agent-l2-01";

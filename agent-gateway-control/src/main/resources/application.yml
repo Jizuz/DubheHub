@@ -25,6 +25,12 @@ agent-gateway:
   # 生产由环境变量注入，默认空 = 签发端点 fail-fast，不影响其他端点）
   jwt:
     secret: e61ffe40a2fd5ed45429735012a1634f1643b7b22c01dddfac2f8a53c47a6ad0
+  token:
+    # agent-token 签发的 scope 白名单：默认开启（fail-safe）——
+    # Agent 未被显式授权的 scope 一律拒绝签发。
+    # 置 false 仅供灰度期临时回退到旧行为（要什么给什么），**生产必须保持 true**。
+    # 上线顺序：先在 /internal/agent/scopes 登记各 Agent 的授权，再保持本项为 true。
+    scope-allowlist-enabled: true
 
 # unify-gateway：/internal/* 内网隔离生产配置（IP 白名单 + 内部令牌双校验）
 internal:

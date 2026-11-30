@@ -20,7 +20,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * POST /internal/agent/token 签发（HS256/K）+ 审计留痕（t_agent_token_audit）；
  * 参数非法 400；token 可被同密钥复算验证。
  */
-@SpringBootTest(properties = "agent-gateway.jwt.secret=ctrl-test-secret-K")
+@SpringBootTest(properties = {
+        "agent-gateway.jwt.secret=ctrl-test-secret-K",
+        // /internal/* 的内部令牌校验：测试置空（= 开发模式不校验），否则全部被拦成 401
+        "internal.access.token=",
+        "agent-gateway.token.scope-allowlist-enabled=false"
+})
 @AutoConfigureMockMvc
 class AgentTokenControllerTest {
 

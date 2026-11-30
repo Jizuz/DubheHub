@@ -19,7 +19,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * POST /internal/metering/report 同日同源幂等累加（uk_uid_date_source），
  * 重复上报 tokens 累计、始终单行；参数非法 400。
  */
-@SpringBootTest
+@SpringBootTest(properties = {
+        // /internal/* 的内部令牌校验：测试置空（= 开发模式不校验），否则全部被拦成 401
+        "internal.access.token="
+})
 @AutoConfigureMockMvc
 class MeteringControllerTest {
 

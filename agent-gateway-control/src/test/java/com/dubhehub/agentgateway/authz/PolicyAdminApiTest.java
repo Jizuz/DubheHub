@@ -23,7 +23,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * tasks 3.3（红）：策略 CRUD + 变更后生成新版本事件（供 push 模块推送失效）。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+                // /internal/* 的内部令牌校验：测试置空（= 开发模式不校验），否则全部被拦成 401
+                "internal.access.token="
+        })
 @Import(PolicyAdminApiTest.ChangeCapture.class)
 class PolicyAdminApiTest {
 

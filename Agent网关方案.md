@@ -210,11 +210,13 @@ etcd（APISIX 动态配置中心）
 1. 身份体系
     - 用户侧JWT：用户身份 + scope claims（{domain}:{resource_id}:{action}），网关校验签名、过期时间；支持令牌吊销；scope由业务系统在会话建立/授权时签发，网关只验签与匹配，不解释业务语义
     - Agent内部Token：内网发放，定期轮换，仅Agent访问网关使用；支持服务模式（自带服务scopes）与On-Behalf-Of委托模式（携带用户Token，数据权限以用户scope为准）
+    - **agent-token 签发的 scope 须先授权**（V1.1 补齐，OpenSpec 变更 `add-agent-scope-grant`）：签发端点只授予该 agent 已被显式登记的 scope（`t_agent_scope_grant`），未登记即拒绝签发（fail-safe），签发与拒绝都留痕。理由：签发是「把什么权限发出去」的关口，此前只校验 scopes 非空（要什么给什么），内部服务可签出 `kb:*:write` 这类高权限令牌——授权必须是一次显式、可撤销、可审计的动作，而非请求体里的一个字符串
     - 控制面接口：内网IP白名单 + 内部token，禁止外网暴露
 2. Prompt安全：前置检测注入、越狱、违规内容，拦截并审计
 3. 分层数据脱敏：数据源侧（MCP Server按集市下发的字段级策略出库即脱敏，主力层）→ 网关侧（JSON完整报文字段级脱敏兜底；SSE流不改写、异步敏感信息检测+审计告警）→ 生成侧（业务Agent输出护栏：system prompt约束+输出过滤）；三层共用同一份策略声明，避免规则漂移；可配置角色白名单查看明文
 4. 传输加密：外网强制HTTPS；高危MCP调用支持mTLS双向认证
 5. 最小权限：默认拒绝；MCP调用必须同时满足功能权限（工具授权）+ 数据权限（资源归属scope校验，期望scope由工具声明的required_scopes模板与请求参数构造）；被注入操纵的Agent伪造资源ID时scope不命中即拒绝；高危工具单独审批白名单
+6. 接入方自定义 domain（业务语义由接入方解释，网关零耦合）：已知词表 `rights:{归属人}:read|write`（用户数据权益）、`kb:{业务域}:read`（检索可见域内知识）、`kb:{业务域}:write`（知识库管理面写操作：编辑/软删/恢复/重建索引）；`resource_id` 段支持整体 `*`（如 `kb:*:write`）。`kb` 域与 HolaRAG 知识库引擎对应：网关只注入 scope，数据可见范围由引擎从身份头推导（scope 只收窄不扩大）
 
 ### 8.4 配额、计量与成本管控
 1. 配额维度：租户、用户账号、agentId
@@ -385,6 +387,27 @@ etcd（APISIX 动态配置中心）
 | start_time | datetime | 生效开始 |
 | end_time | datetime | 生效结束 |
 | status | tinyint | 状态 |
+
+### 10.5.1 t_agent_scope_grant Agent 级 scope 授权表（V1.1）
+
+用途：agent-token 签发的 scope 白名单。与 `t_authz_policy` 的边界——后者是**工具级**
+RBAC + 数据 scope pattern（谁能调哪个工具、能碰哪些资源），本表是**令牌级**授予
+（能拿到哪些 scope 的令牌）。粒度不同，不合并。
+
+表格
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| id | bigint | 主键 |
+| agent_id | varchar(64) | 被授权 Agent |
+| scope_pattern | varchar(128) | 授权模式 `{domain}:{resource_id}:{action}`，resource_id 段可为 `*` |
+| remark | varchar(255) | 授权说明（谁、为什么授予） |
+| status | tinyint | 1 生效 / 0 撤销（软删，保留痕迹） |
+| creator | varchar(64) | 登记人 |
+| create_time / update_time | datetime | 默认当前时间 |
+
+唯一键 `uk_agent_scope (agent_id, scope_pattern)`：重复登记幂等；索引
+`idx_agent_status (agent_id, status)`：签发热路径的唯一查询。
 
 ### 10.6 t_quota_rule 配额规则表
 

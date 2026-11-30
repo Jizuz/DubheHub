@@ -1,6 +1,7 @@
 package com.dubhehub.agentgateway.authz;
 
 import com.dubhehub.agentgateway.authz.mapper.AgentTokenAuditMapper;
+import org.springframework.beans.factory.annotation.Value;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -30,10 +31,23 @@ public class AgentTokenController {
 
     private final AgentTokenIssuer issuer;
     private final AgentTokenAuditMapper auditMapper;
+    private final AgentScopeGrantService scopeGrantService;
 
-    public AgentTokenController(AgentTokenIssuer issuer, AgentTokenAuditMapper auditMapper) {
+    /**
+     * scope 白名单开关。
+     *
+     * <p><b>默认开启（fail-safe）</b>：Agent 未被显式授权的 scope 一律拒绝签发。
+     * 置 false 仅供灰度期临时回退到旧行为，<b>生产必须保持 true</b>。
+     */
+    @Value("${agent-gateway.token.scope-allowlist-enabled:true}")
+    private boolean scopeAllowlistEnabled;
+
+    public AgentTokenController(AgentTokenIssuer issuer,
+                                AgentTokenAuditMapper auditMapper,
+                                AgentScopeGrantService scopeGrantService) {
         this.issuer = issuer;
         this.auditMapper = auditMapper;
+        this.scopeGrantService = scopeGrantService;
     }
 
     public record TokenRequest(String agentId, List<String> scopes, Integer ttlMinutes) {}
@@ -43,6 +57,20 @@ public class AgentTokenController {
             @RequestBody TokenRequest body) {
         try {
             validate(body);
+            // 授权校验：申请 scope 必须落在该 agent 的显式授权内，否则拒绝签发
+            if (scopeAllowlistEnabled) {
+                List<String> ungranted =
+                        scopeGrantService.findUngranted(body.agentId(), body.scopes());
+                if (!ungranted.isEmpty()) {
+                    String reason = "SCOPE_NOT_GRANTED: " + String.join(",", ungranted);
+                    auditMapper.insertRejected(body.agentId(),
+                            String.join(",", body.scopes()), resolveTtl(body), null, reason);
+                    log.warn("agent-token rejected: agentId={}, ungrantedScopes={}",
+                            body.agentId(), ungranted);
+                    return org.springframework.http.ResponseEntity.badRequest()
+                            .body(Map.of("ok", false, "error", reason));
+                }
+            }
             AgentTokenIssuer.IssuedToken issued = issuer.issue(
                     body.agentId(), body.scopes(), resolveTtl(body),
                     Instant.now().getEpochSecond());

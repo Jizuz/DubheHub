@@ -23,7 +23,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 网关在 log 阶段批量 POST 审计事件 → 分片链式落库；
  * 可按 traceId 检索全链路；敏感明文落库前被擦洗；无删除端点。
  */
-@SpringBootTest
+@SpringBootTest(properties = {
+        // /internal/* 的内部令牌校验：测试置空（= 开发模式不校验），否则全部被拦成 401
+        "internal.access.token="
+})
 @AutoConfigureMockMvc
 class AuditIngestControllerTest {
 

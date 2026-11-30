@@ -33,7 +33,11 @@ class MigrationSchemaTest {
     private static final Set<String> OWNED_TABLES = Set.of(
             "t_agent_info", "t_mcp_server", "t_mcp_tool", "t_credential",
             "t_authz_policy", "t_quota_rule", "t_audit_log", "t_flow_rule",
-            "t_data_key", "t_agent_token_audit", "t_metering_report", HISTORY_TABLE);
+            "t_data_key", "t_agent_token_audit", "t_metering_report",
+            // V3：agent-token 签发的 scope 白名单。
+            // 必须进白名单——漏掉它会导致 DROP 后 schema 非空而迁移被拒，
+            // 整库表不再重建，后续所有依赖库的用例都会报「表不存在」
+            "t_agent_scope_grant", HISTORY_TABLE);
 
     private static final String URL = prop("agentGw.db.url", "AGENT_GW_TEST_DB_URL",
             "jdbc:mysql://127.0.0.1:3306/dubhe_hub"

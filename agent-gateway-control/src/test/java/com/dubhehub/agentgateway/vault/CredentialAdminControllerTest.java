@@ -22,7 +22,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * 注册入库全密文（四类密钥材料字段、整库零明文命中）；
  * 吊销后 credential/get 被拒。
  */
-@SpringBootTest
+@SpringBootTest(properties = {
+        // /internal/* 的内部令牌校验：测试置空（= 开发模式不校验），否则全部被拦成 401
+        "internal.access.token="
+})
 @AutoConfigureMockMvc
 class CredentialAdminControllerTest {
 

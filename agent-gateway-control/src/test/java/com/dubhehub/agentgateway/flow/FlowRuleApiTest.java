@@ -28,7 +28,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * tasks 5.1（红）：限流/熔断/重试/灰度规则 CRUD 与下发
  * （traffic-S5 配置侧；网关热加载的前提是控制面配置面完整）。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+                // /internal/* 的内部令牌校验：测试置空（= 开发模式不校验），否则全部被拦成 401
+                "internal.access.token="
+        })
 class FlowRuleApiTest {
 
     private static final String TEST_KEY_PREFIX = "rl:test-flow-";

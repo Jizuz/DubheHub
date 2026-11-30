@@ -64,6 +64,11 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
 | 用户 access | **YiBot `/user/login`**（升格 session-service 角色） | `sub` + `scopes` + type/jti/exp（30min） | 前端 → 网关全部路由；refresh 独立密钥不经网关 |
 | agent-token | 控制面 `/internal/agent/token` | `sub=agentId` + `scopes` + exp | YiBot 后端 → 网关 MCP 路由（服务身份） |
 
+> **agent-token 的 scopes 须先授权**：签发端点**只授予该 agent 已被显式登记的 scope**，
+> 未登记即拒绝签发（fail-safe）——「授予某个 Agent 知识库写权限」因此是一次
+> 可登记、可撤销、可审计的动作，而不是调用方在请求体里随手写下的字符串。
+> 登记方式：`POST /internal/agent/scopes`（内网），详见 OpenSpec 变更 `add-agent-scope-grant`。
+
 **OBO 行级数据权限**：网关将用户 access 原样透传 YiBot → YiBot 调 MCP 时放入 `X-On-Behalf-Of` → 网关同密钥验签，数据权限以用户 scopes 为准：
 ```
 用户 A（scopes 含 rights:A:read）经 OBO 调 get_right_list(userId=A) → 200
@@ -72,6 +77,27 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
 被注入操纵的 Agent 伪造资源 ID 无法通过——期望 scope 由网关从注册元数据构造，不由调用方声明。
 
 **吊销即时性分工**：网关无状态验签不查黑名单（设计如此）→ YiBot 复核层（jti 黑名单 + DB 禁用）在采纳网关身份头时仍执行，登出/封号即时生效。
+
+### 3.1 scope 词表
+
+scope 语法统一为 `{domain}:{resource_id}:{action}`；`resource_id` 段支持整体 `*` 通配。
+domain 段是**接入方自己的业务域**，网关不解释其业务语义，只做声明式匹配：
+
+| scope | 语义 | 登记/授予方 |
+|---|---|---|
+| `rights:{归属人}:read` / `:write` | 某个用户（资源归属人）的数据权益 | 用户中心签发用户 access 时授予 |
+| `kb:{业务域}:read` | 检索**可见业务域内**的知识 | 授权映射（组 → 业务域）决定可见范围，scope 只收窄 |
+| `kb:{业务域}:write` | 知识库**管理面**写操作：编辑 / 软删 / 恢复 / 重建索引 | 同上，且额外要求显式授予 write |
+| `kb:*:read` / `kb:*:write` | 覆盖全部业务域 | 授予方显式登记（管理面建议按域分别授予） |
+
+**与 HolaRAG 的对应关系**：`kb` 域的 `resource_id` 段 = 知识库业务域（`biz_domain`）；
+网关只负责把 scope 注入 `X-User-Scopes`，**数据权限判定在引擎侧**——
+引擎按「网关注入的 scope ∩ 服务端从身份头推导的可见范围」共同判定，
+scope 只收窄、绝不扩大（见 HolaRAG README §2.10 / §7.1.1）。
+
+> `kb:*:write` 这类通配 scope 在**签发侧**必须被显式登记：授权模式
+> `kb:*:write` 可覆盖申请 `kb:hr:write`，但反向不成立——
+> 授权 `kb:hr:write` 不足以签出带 `kb:*:write` 的令牌（那等于把权限放大）。
 
 ## 4. 数据面：插件链全景（Lua 5.4，零外部依赖，纯逻辑可测）
 

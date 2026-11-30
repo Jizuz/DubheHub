@@ -19,7 +19,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * agent-inquiry-01 被授予 query_record、未授予 update_record →
  * 列表含 query_record（含权限元数据），不含 update_record。
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {
+                // /internal/* 的内部令牌校验：测试置空（= 开发模式不校验），否则全部被拦成 401
+                "internal.access.token="
+        })
 class CapabilityListIntegrationTest {
 
     private static final String AGENT = "agent-inquiry-01";
