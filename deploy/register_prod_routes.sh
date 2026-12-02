@@ -57,7 +57,7 @@ curl -s -X PUT "$ADMIN/routes/20" -H "X-API-KEY: $KEY" -H 'Content-Type: applica
       "cred_id": "'"$CRED_ID"'",
       "backend": "redis",
       "redis_host": "'"$REDIS_HOST"'",
-      "redis_port": '"$REDIS_PORT"',
+      "redis_port": $REDIS_PORT,
       '"$REDIS_PART"'
       "rate": 60, "burst": 100,
       "default_timeout": 10
@@ -126,7 +126,7 @@ curl -s -X PUT "$ADMIN/routes/25" -H "X-API-KEY: $KEY" -H 'Content-Type: applica
       "mcp_id": "mcp-auth-yibot",
       "backend": "redis",
       "redis_host": "'"$REDIS_HOST"'",
-      "redis_port": '"$REDIS_PORT"',
+      "redis_port": $REDIS_PORT,
       '"$REDIS_PART"'
       "rate": 120, "burst": 40
     }
@@ -139,9 +139,10 @@ echo "== R26 RAG 引擎管理面：/rag/api/* → HolaRAG（auth 模式 + 共享
 # 网关注入 X-MCP-Token 后即焚；引擎侧 GatewayAuthFilter 据此拒绝外部伪造的身份头。
 # 前置：金库中已登记 cred_id 对应的凭证（channel=header, name=X-MCP-Token）。
 curl -s -X PUT "$ADMIN/routes/26" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
-  "uris": ["/rag/api/*"],
+  "uri": "/rag/api/(.*)",
   "plugins": {
     '"$CORS_PLUGIN"'
+    "proxy-rewrite": { "uri": "/api/$1" },
     "agent-gateway": {
       "mode": "auth",
       "jwt_secret": "'"$JWT_SECRET"'",
@@ -151,7 +152,7 @@ curl -s -X PUT "$ADMIN/routes/26" -H "X-API-KEY: $KEY" -H 'Content-Type: applica
       "cred_id": "'"$RAG_ENGINE_CRED_ID"'",
       "backend": "redis",
       "redis_host": "'"$REDIS_HOST"'",
-      "redis_port": '"$REDIS_PORT"',
+      "redis_port": $REDIS_PORT,
       '"$REDIS_PART"'
       "rate": 120, "burst": 40
     }
