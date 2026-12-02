@@ -180,9 +180,47 @@ function _M:log(ctx)
     end
 end
 
+--- 注入共享凭证（业务路由）。
+--- 与 MCP 路径同一套机制：凭证明文只存在于本次请求内存，请求结束即焚。
+--- 返回 false 表示注入失败（凭证面不做可用性兜底 → fail-safe 拒绝转发）。
+local function inject_shared_credential(ctx, c, core_api)
+    if not c.credentials_loader then
+        return true -- 未接入凭证面：行为不变
+    end
+    local ok_load, creds_src = pcall(c.credentials_loader, nil, ctx)
+    if not ok_load then
+        return false
+    end
+    if creds_src == nil then
+        return false -- 配了凭证但取不到（控制面/金库不可用）→ 拒绝
+    end
+    if #creds_src == 0 then
+        return true -- 未配置凭证：不注入
+    end
+    local creds = {}
+    for i, cr in ipairs(creds_src) do
+        creds[i] = { channel = cr.channel, name = cr.name, value = cr.value }
+    end
+    local req_view = { headers = {} }
+    local ok_inj = credential_inject.inject(req_view, creds)
+    if not ok_inj then
+        return false
+    end
+    for name, value in pairs(req_view.headers) do
+        core_api.request.set_header(ctx, name, value)
+    end
+    ctx._req_view = req_view
+    ctx._secrets = {}
+    for _, cr in ipairs(creds) do
+        ctx._secrets[#ctx._secrets + 1] = cr.value
+    end
+    return true
+end
+
 --- auth 模式（unify-gateway）：业务路由鉴权透传——
---- JWT 鉴权 → 用户维度限流 → 剥离外部身份头并注入网关值（防伪造）→ 透传上游。
---- 不做报文校验/scope 判定/凭证注入（非 MCP 语义）；OBO 头若出现则按既有鉴权语义验签。
+--- JWT 鉴权 → 用户维度限流 → 剥离外部身份头并注入网关值（防伪造）
+--- → 注入共享凭证（下游据此确认「请求来自网关」）→ 透传上游。
+--- 不做报文校验/scope 判定（非 MCP 语义）；OBO 头若出现则按既有鉴权语义验签。
 function _M:access_auth(ctx)
     local c = self.conf
     local core_api = self.core
@@ -204,7 +242,16 @@ function _M:access_auth(ctx)
     local scopes = identity.scopes or {}
     core_api.request.set_header(ctx, "X-User-Scopes",
         table.concat(scopes, ","))
-    -- 4) 透传（无 scope/报文/凭证处理）
+    -- 4) 共享凭证：下游（RAG 引擎等）据此确认请求来自网关，
+    --    并拒绝未经网关伪造的身份头——这是业务路由的防伪造一环。
+    if not inject_shared_credential(ctx, c, core_api) then
+        return self:_deny(ctx, {
+            status = 502, code = "CRED_INJECT_FAILED",
+            code_space = "GATEWAY", message = "共享凭证注入失败",
+            audit = "credential_inject_failed",
+        })
+    end
+    -- 5) 透传（无 scope/报文处理）
     ctx.forwarded = true
     c.obs:audit({
         action = "auth_pass",

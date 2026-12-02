@@ -223,7 +223,9 @@ local function build_conf(conf)
                             value = data.secret } }
                     end
                 end
-                return {} -- 故障时不注入（凭证面不做可用性兜底）
+                -- 取不到 → nil（与「未配置凭证」的空列表区分开）：
+                -- 业务路由据此拒绝转发，MCP 路径则按既有语义不注入
+                return nil
             end
             if conf.credentials_from_etcd then
                 local ok, res = pcall(core.etcd.get,

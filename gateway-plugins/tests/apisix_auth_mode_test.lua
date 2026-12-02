@@ -36,11 +36,14 @@ local function build_token(claims)
     return jwt_auth.sign_for_test(claims, "auth-mode-secret")
 end
 
-local function make_adapter(recorded, ratelimit_result)
+local function make_adapter(recorded, ratelimit_result, credentials)
     local jwt = require("src.jwt_scope_auth")
     local obs = require("src.obs_trace")
     local conf = {
         jwt = jwt.new({ secret = "auth-mode-secret" }),
+        credentials_loader = function()
+            return credentials or {}
+        end,
         ratelimit = {
             allow = function(_, key)
                 recorded.rl_keys[#recorded.rl_keys + 1] = key
@@ -83,6 +86,67 @@ cases["auth pass injects gateway identity headers"] = function()
         "scopes 应以逗号拼接注入: "
         .. tostring(recorded.req_headers["X-User-Scopes"]))
     assert(ctx.forwarded, "auth 模式标记透传")
+end
+
+cases["auth mode injects shared credential to upstream"] = function()
+    local recorded = make_core({
+        Authorization = "Bearer " .. user_token("u-cred"),
+    })
+    local adapter = make_adapter(recorded, false, {
+        { channel = "header", name = "X-MCP-Token", value = "shared-secret" },
+    })
+    local ctx = { trace_id = "t-auth-cred" }
+    adapter:access_auth(ctx)
+
+    assert(recorded.req_headers["X-MCP-Token"] == "shared-secret",
+        "业务路由应注入共享凭证: " .. tostring(recorded.req_headers["X-MCP-Token"]))
+    assert(ctx.forwarded, "注入成功后应透传")
+end
+
+cases["auth mode without credential config injects nothing"] = function()
+    local recorded = make_core({
+        Authorization = "Bearer " .. user_token("u-nocred"),
+    })
+    local adapter = make_adapter(recorded, false, nil)
+    local ctx = { trace_id = "t-auth-nocred" }
+    adapter:access_auth(ctx)
+
+    assert(recorded.req_headers["X-MCP-Token"] == nil,
+        "未配置凭证的路由不应注入凭证头")
+    assert(ctx.forwarded, "未配置凭证时行为不变（仍透传）")
+end
+
+cases["auth mode denies when credential inject fails"] = function()
+    local recorded = make_core({
+        Authorization = "Bearer " .. user_token("u-credfail"),
+    })
+    local adapter = make_adapter(recorded, false, {
+        { channel = "unknown-channel", name = "X-MCP-Token", value = "x" },
+    })
+    local ok = pcall(function()
+        adapter:access_auth({ trace_id = "t-auth-cred-fail" })
+    end)
+    assert(not ok, "注入失败应中断请求")
+    assert(#recorded.exits == 1 and recorded.exits[1].status == 502,
+        "注入失败应 502: " .. tostring(recorded.exits[1] and recorded.exits[1].status))
+    assert(recorded.exits[1].body.code == "CRED_INJECT_FAILED",
+        "错误码 CRED_INJECT_FAILED: " .. tostring(recorded.exits[1].body.code))
+end
+
+cases["auth mode burns injected credential after request"] = function()
+    local recorded = make_core({
+        Authorization = "Bearer " .. user_token("u-burn"),
+    })
+    local adapter = make_adapter(recorded, false, {
+        { channel = "header", name = "X-MCP-Token", value = "shared-secret" },
+    })
+    local ctx = { trace_id = "t-auth-burn" }
+    adapter:access_auth(ctx)
+    adapter:log(ctx)
+
+    assert(ctx._req_view == nil or next(ctx._req_view.headers) == nil,
+        "请求结束后应清除注入的凭证头")
+    assert(ctx._secrets == nil, "请求结束后应清除凭证明文引用")
 end
 
 cases["auth reject missing token 401"] = function()

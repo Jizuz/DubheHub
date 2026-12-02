@@ -51,9 +51,21 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
 | **mcp** | `/agent/v1/mcp/yibot-tools*` | JWT 验签 → JSON-RPC 校验 → 限流（Redis）→ 熔断 → **Scope 权限 L1 本地/L2 在线** → 凭证信封解密注入（即焚）→ Nacos discovery 转发 → 响应兜底脱敏 → 审计 | mcp-servers |
 | **sse** | `/agent/v1/chat/completions` | 验签 → 用户维度并发上限 → 建流（心跳 `: keepalive` / idle 按最后 chunk 计 / 总超时）→ chunk **零改写透传** → 脏分片过滤 | YiBot OpenAI 端点 |
 | **sse_cancel** | `/agent/v1/chat/cancel` | 幂等取消：TCP 断连感知 + cancel API 共享取消通道，上游仅收到一次有效取消，`stream.terminated` 标准化收尾 | YiBot cancel |
-| **auth** | `/user/* /chat/* /rag/*` | 验签 → Redis 用户维度限流 → **剥离外部伪造 X-User-Id → 注入网关身份头**（X-User-Id / X-User-Scopes）→ 透传 | YiBot 业务路由 |
+| **auth** | `/user/* /chat/* /rag/*` | 验签 → Redis 用户维度限流 → **剥离外部伪造 X-User-Id → 注入网关身份头**（X-User-Id / X-User-Scopes）→ **注入共享凭证**（配置了 `cred_id` 的路由）→ 透传 | YiBot 业务路由 |
+| **auth** | `/rag/api/*` | 同上（auth 模式）+ 共享凭证（`cred-rag-engine-001`） | **HolaRAG（RAG 引擎）** |
 
 直通路由（`/user/login`、`/user/token/refresh`）：免鉴权 + IP 限流防撞库。
+
+**R26（`/rag/api/*` → RAG 引擎）为什么直达而不经 YiBot 中转**：
+
+- 少一跳 = 少一处身份头丢失的地方（网关注入的 `X-User-Id` / `X-User-Scopes` 必须原样到达引擎）；
+- 引擎侧鉴权是 fail-safe 的共享凭证校验（`X-MCP-Token` + `X-User-Id`），
+  **共享凭证是「直连引擎的人无法伪造身份头」的那一环**——业务路由不注入它，
+  防伪造链就缺一环，而知识库管理面能删数据；
+- 原 R25 的 `/rag/*` 指向 YiBot，而 YiBot 没有 `/rag` 代理路由（打到即 404）。
+
+**部署前置**：金库中需登记 RAG 引擎的共享凭证（`cred_id=cred-rag-engine-001`，
+`channel=header`、`name=X-MCP-Token`），网关凭 `cred_id` 从金库热路径取明文、注入后即焚。
 
 ## 3. 统一身份契约（一份令牌全链路）
 

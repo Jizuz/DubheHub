@@ -8,6 +8,8 @@
 #   INTERNAL_TOKEN  控制面内部令牌（/internal/* X-Internal-Token）
 #   JWT_SECRET      网关根密钥 K（与 YiBot JWT_SECRET、控制面 AGENT_GW_JWT_SECRET 同源）
 #   CRED_ID         MCP 凭证标识（控制面凭证托管 credId，如 cred-mcp-tools-001）
+#   RAG_ENGINE_HOST/PORT      RAG 引擎（HolaRAG）地址，默认 host.docker.internal:8080
+#   RAG_ENGINE_CRED_ID        RAG 引擎共享凭证标识（控制面凭证托管，如 cred-rag-engine-001）
 #   REDIS_HOST/PORT/PASSWORD  限流共享计数 Redis（YiBot 既有 Redis）
 set -e
 ADMIN=http://127.0.0.1:19180/apisix/admin
@@ -16,6 +18,11 @@ CP_URL="${CP_URL:-http://host.docker.internal:18081}"
 INTERNAL_TOKEN="${INTERNAL_TOKEN:?INTERNAL_TOKEN 必须提供}"
 JWT_SECRET="${JWT_SECRET:?JWT_SECRET(根密钥 K) 必须提供}"
 CRED_ID="${CRED_ID:-cred-mcp-tools-001}"
+# RAG 引擎（HolaRAG）管理面：/rag/api/* 直达引擎，不经 YiBot 中转
+# （少一跳 = 少一处身份头丢失的地方；引擎侧鉴权要求共享凭证 + 用户身份头）
+RAG_ENGINE_HOST="${RAG_ENGINE_HOST:-host.docker.internal}"
+RAG_ENGINE_PORT="${RAG_ENGINE_PORT:-8080}"
+RAG_ENGINE_CRED_ID="${RAG_ENGINE_CRED_ID:-cred-rag-engine-001}"
 REDIS_HOST="${REDIS_HOST:-host.docker.internal}"
 REDIS_PORT="${REDIS_PORT:-6379}"
 REDIS_PASSWORD="${REDIS_PASSWORD:-}"
@@ -30,6 +37,7 @@ CORS_PLUGIN='"cors": {
       "max_age": 3600
     },'
 YIBOT_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"host.docker.internal","port":8000,"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
+RAG_ENGINE_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"'"$RAG_ENGINE_HOST"'","port":'"$RAG_ENGINE_PORT"',"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
 MCP_UPSTREAM='{"type":"roundrobin","discovery_type":"nacos","service_name":"mcp-tool-server","discovery_args":{"namespace_name":"public","group_name":"DEFAULT_GROUP"},"checks":{"active":{"type":"http","http_path":"/actuator/health","healthy":{"interval":5,"successes":2},"unhealthy":{"interval":3,"failures":2}},"passive":{"unhealthy":{"http_failures":3,"tcp_failures":3}}},"timeout":{"connect":3,"send":10,"read":10}}'
 REDIS_PART="${REDIS_PASSWORD:+\"password\":\"${REDIS_PASSWORD}\",}"
 
@@ -126,4 +134,29 @@ curl -s -X PUT "$ADMIN/routes/25" -H "X-API-KEY: $KEY" -H 'Content-Type: applica
   "upstream": '"$YIBOT_UPSTREAM"'
 }'
 echo
-echo "== 生产路由注册完成（R20-R25）=="
+echo "== R26 RAG 引擎管理面：/rag/api/* → HolaRAG（auth 模式 + 共享凭证）=="
+# 共享凭证由控制面金库托管（cred_id → /internal/credential/get 热路径取明文），
+# 网关注入 X-MCP-Token 后即焚；引擎侧 GatewayAuthFilter 据此拒绝外部伪造的身份头。
+# 前置：金库中已登记 cred_id 对应的凭证（channel=header, name=X-MCP-Token）。
+curl -s -X PUT "$ADMIN/routes/26" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
+  "uris": ["/rag/api/*"],
+  "plugins": {
+    '"$CORS_PLUGIN"'
+    "agent-gateway": {
+      "mode": "auth",
+      "jwt_secret": "'"$JWT_SECRET"'",
+      "mcp_id": "mcp-rag-engine",
+      "control_plane_url": "'"$CP_URL"'",
+      "internal_token": "'"$INTERNAL_TOKEN"'",
+      "cred_id": "'"$RAG_ENGINE_CRED_ID"'",
+      "backend": "redis",
+      "redis_host": "'"$REDIS_HOST"'",
+      "redis_port": '"$REDIS_PORT"',
+      '"$REDIS_PART"'
+      "rate": 120, "burst": 40
+    }
+  },
+  "upstream": '"$RAG_ENGINE_UPSTREAM"'
+}'
+echo
+echo "== 生产路由注册完成（R20-R26）=="
