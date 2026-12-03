@@ -115,9 +115,13 @@ for PAIR in "23:/user/login" "24:/user/token/refresh"; do
   echo
 done
 
-echo "== R25 业务 auth 透传：/user/* /chat/* /rag/* =="
+echo "== R25 业务 auth 透传：/user/* /chat/* =="
+# 注意：/rag/* 已从本路由移除——YiBot 没有 /rag 处理器，留着只会把知识库请求
+# 引到没有该路由的上游（404/502）；知识库管理面一律走 R26（/rag/api/* → RAG 引擎）。
+# 若把 /rag/* 留在 R25，它会与 R26 同时命中 /rag/api/*，且先注册者胜出，
+# 结果是请求永远到不了引擎（已实测 502：上游 192.168.65.254:8000 连接被拒）。
 curl -s -X PUT "$ADMIN/routes/25" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
-  "uris": ["/user/*", "/chat/*", "/rag/*"],
+  "uris": ["/user/*", "/chat/*"],
   "plugins": {
     '"$CORS_PLUGIN"'
     "agent-gateway": {
@@ -135,14 +139,21 @@ curl -s -X PUT "$ADMIN/routes/25" -H "X-API-KEY: $KEY" -H 'Content-Type: applica
 }'
 echo
 echo "== R26 RAG 引擎管理面：/rag/api/* → HolaRAG（auth 模式 + 共享凭证）=="
+# 注意（实测踩坑，勿改回）：
+# 1. 匹配用通配写法 "/rag/api/*"——APISIX 的 uri 是「前缀匹配」，
+#    写成正则字面量 "/rag/api/(.*)" 永远匹配不上（404 Route Not Found）；
+# 2. 改写用 proxy-rewrite.regex_uri（正则替换），不要用 uri: "/api/$1"：
+#    通配匹配不会填充 $1（实测改写成 "/api/"，路径被吃掉）；
+#    regex_uri 才能把 "/rag/api/v1/x" 正确改成 "/api/v1/x"。
 # 共享凭证由控制面金库托管（cred_id → /internal/credential/get 热路径取明文），
 # 网关注入 X-MCP-Token 后即焚；引擎侧 GatewayAuthFilter 据此拒绝外部伪造的身份头。
 # 前置：金库中已登记 cred_id 对应的凭证（channel=header, name=X-MCP-Token）。
 curl -s -X PUT "$ADMIN/routes/26" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
-  "uri": "/rag/api/(.*)",
+  "uri": "/rag/api/*",
+  "priority": 10,
   "plugins": {
     '"$CORS_PLUGIN"'
-    "proxy-rewrite": { "uri": "/api/$1" },
+    "proxy-rewrite": { "regex_uri": ["^/rag/api/(.*)$", "/api/$1"] },
     "agent-gateway": {
       "mode": "auth",
       "jwt_secret": "'"$JWT_SECRET"'",
