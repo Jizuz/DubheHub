@@ -4,14 +4,15 @@
 > SSE 流式对话（心跳/双通道取消）、业务路由鉴权（身份头注入）与流量治理
 > （多维限流/熔断/重试），配控制面（集市/权限/凭证托管/审计/计量）。
 >
-> **已接入业务**：YiBot（多 Agent 医疗问诊，Python/LangGraph）· mcp-servers（MCP 工具服务器，Java/SpringAI）· Chatte（前端）
+> **已接入业务**：YiBot（多 Agent 医疗问诊，Python/LangGraph）· mcp-servers（MCP 工具服务器，Java/SpringAI）·
+> Chatte :5173（问诊前端）· Station :5174（用户中心门户）· user-center :18090（身份域）· HolaRAG :8080（知识库引擎）
 
 | 维度 | 数据 |
 |---|---|
 | 架构 | APISIX 数据面（Lua 插件链）+ SpringBoot 控制面（etcd 配置下发） |
 | 流量模式 | `mcp` / `sse` / `sse_cancel` / `auth` 四模式单插件 |
-| 测试基线 | 数据面 **131/131**（Lua 纯逻辑核心，本地可直接跑）· 控制面 **112/112**（JUnit5，**需 etcd 环境**——`deploy/docker-compose.yml` 起 etcd 后方可跑；`ConfigPushTest` 与并行用例共享同一 etcd 配置键，**全量并行**下偶发版本号竞态，单跑全绿） |
-| 生产路由 | `register_prod_routes.sh` 五组路由（R20-R25），零 mock |
+| 测试基线 | 数据面 **132/132**（Lua 纯逻辑核心，本地可直接跑）· 控制面 **112/112**（JUnit5，**需 etcd 环境**——`deploy/docker-compose.yml` 起 etcd 后方可跑；`ConfigPushTest` 与并行用例共享同一 etcd 配置键，**全量并行**下偶发版本号竞态，单跑全绿） |
+| 生产路由 | `register_prod_routes.sh` 路由组（R20-R30，含用户中心 R27-R30），零 mock |
 
 ---
 
@@ -44,7 +45,24 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
 **核心设计**：控制面/数据面分离——管控变更只写 etcd 热加载（流量零重启）；
 数据面到控制面的同步调用（L2 裁决/凭证解密）仅在必要路径且有 fail-safe 兜底。
 
-## 2. 四类流量模式（单插件 agent-gateway.lua）
+## 2. 关键设计思路
+
+| # | 决策 | 为什么 | 取舍 / 影响 |
+| --- | --- | --- | --- |
+| 1 | **控制面 / 数据面分离** | 管控变更只写 etcd 热加载（流量零重启）；数据面→控制面的同步调用（L2 裁决 / 凭证解密）仅在必要路径 | etcd 不可用时数据面降级只读（fail-safe），但 L2 裁决面不可达时高危写拒绝放行 |
+| 2 | **单插件四模式**（`mcp` / `sse` / `sse_cancel` / `auth`） | 一套插件按路由模式分发，避免每类流量各写一套插件导致治理口径分裂 | 插件内部分支多，纯逻辑核心靠 Lua 单测兜底（零外部依赖可测） |
+| 3 | **身份头注入防伪造** | 上游可能自带 `X-User-*` 头；网关**先剥后注**，身份只来自已验签的令牌 | 上游若依赖自带身份头会失效——这是刻意的收敛 |
+| 4 | **凭证即焚**（KMS 信封） | 共享凭证不落库、不落日志、调用瞬间解密、不缓存 | 解密路径依赖 KMS 可用性；日志与审计只留指纹 |
+| 5 | **OBO 行级权限**（期望 scope 由网关从注册元数据构造） | 调用方声明的期望 scope 不可信——被注入操纵的 Agent 伪造资源 ID 会被挡住 | 期望 scope 须在工具注册时声明清楚，否则判定过严 |
+| 6 | **agent-token 的 scopes 先登记后签发** | 「给某 Agent 知识库写权限」是一次**可登记、可撤销、可审计**的动作，而非请求体里随手写的字符串 | 新增能力须先在控制面登记授权 |
+| 7 | **用户令牌自验签**（RS256 + JWKS 公钥，网关只持公钥） | 身份权威收敛到 user-center（唯一 OP/AS）；网关无状态验签不查黑名单 | **吊销即时性由复核层承担**（YiBot 复核 jti 黑名单 + DB 禁用），网关不保证 |
+| 8 | **adapter 缓存按配置指纹失效** | 改路由配置（切验签方式 / 换 JWKS 地址 / 换共享密钥）后若仍沿用旧 adapter，会表现为「配置已改、行为没变」 | 指纹变化即重建 adapter（重启网关容器即可清缓存） |
+| 9 | **限流计数下沉 Redis** | 多实例共享计数；fail-open 避免 Redis 抖动放大成业务不可用 | Redis 故障时限流退化为不拦 |
+| 10 | **CORS 收敛到网关** | 前端只认网关一个地址（不直连后端）；预检由 `cors` 插件直接应答 | 网关须放行全部前端来源（Chatte :5173 / Station :5174） |
+
+---
+
+## 3. 四类流量模式（单插件 agent-gateway.lua）
 
 | 模式 | 路由（生产） | 插件链行为 | 上游 |
 |---|---|---|---|
@@ -87,7 +105,7 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
 > 本次实测：重启前网关注入身份头但**不注入共享凭证**（引擎 401），
 > 重启后 `/rag/api/*` 全链路 200/202/403 符合预期。
 
-## 3. 统一身份契约（一份令牌全链路）
+## 4. 统一身份契约（一份令牌全链路）
 
 **用户令牌与 agent-token 分属两个签发权威**（不合并、不混用算法）：
 
@@ -110,7 +128,7 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
 
 **吊销即时性分工**：网关无状态验签不查黑名单（设计如此）→ YiBot 复核层（jti 黑名单 + DB 禁用）在采纳网关身份头时仍执行，登出/封号即时生效。
 
-### 3.1 scope 词表
+### 4.1 scope 词表
 
 scope 语法统一为 `{domain}:{resource_id}:{action}`；`resource_id` 段支持整体 `*` 通配。
 domain 段是**接入方自己的业务域**，网关不解释其业务语义，只做声明式匹配：
@@ -131,7 +149,7 @@ scope 只收窄、绝不扩大（见 HolaRAG README §2.10 / §7.1.1）。
 > `kb:*:write` 可覆盖申请 `kb:hr:write`，但反向不成立——
 > 授权 `kb:hr:write` 不足以签出带 `kb:*:write` 的令牌（那等于把权限放大）。
 
-## 4. 数据面：插件链全景（Lua 5.4，零外部依赖，纯逻辑可测）
+## 5. 数据面：插件链全景（Lua 5.4，零外部依赖，纯逻辑可测）
 
 | 模块 | 职责 |
 |---|---|
@@ -151,7 +169,7 @@ scope 只收窄、绝不扩大（见 HolaRAG README §2.10 / §7.1.1）。
 | `obs_trace.lua` | traceId 贯穿 + span/counter/audit 埋点（log 阶段批量上报控制面） |
 | `apisix_agent_gateway.lua` | 编排核心：四模式分发 + 审计 + 凭证即焚 + **auth 模式身份头注入（防伪造）** + SSE 用户维度并发 |
 
-## 5. 控制面：五大域 + unify-gateway 增量（SpringBoot 3 / MyBatis / Flyway）
+## 6. 控制面：五大域 + unify-gateway 增量（SpringBoot 3 / MyBatis / Flyway）
 
 | 域 | 能力 |
 |---|---|
@@ -162,7 +180,7 @@ scope 只收窄、绝不扩大（见 HolaRAG README §2.10 / §7.1.1）。
 | flow | 限流/熔断/重试/灰度规则管理 + 推送 |
 | **unify-gateway 增量** | `EtcdConfigStore`（jetcd txn mod_revision 防旧覆新 + watch + 故障只读降级）· `GatewayConfigSyncService`（t_mcp_tool 聚合 → `/apisix/agent_gateway/policy/{mcpId}`，工具注册事件触发）· `AgentTokenController`（HS256/K 签发 + 审计留痕）· `MeteringController`（Token 用量幂等累加接收）· `t_mcp_tool.risk_level` 工具级风险列（1=L1 / 2=L2） |
 
-## 6. 生产缺口补齐记录（G1-G6 全部交付）
+## 7. 生产缺口补齐记录（G1-G6 全部交付）
 
 | # | 缺口 | 交付物 |
 |---|---|---|
@@ -173,7 +191,7 @@ scope 只收窄、绝不扩大（见 HolaRAG README §2.10 / §7.1.1）。
 | G5 | 限流 worker 内存态 | Redis 后端（原子脚本 + 语义等价断言 + fail-open） |
 | G6 | SSE 并发 agent 粒度 | 用户维度优先（OBO 下按真实用户计数） |
 
-## 7. 快速开始
+## 8. 启动流程
 
 ```bash
 # 1) 数据面（etcd + APISIX，配置含 nacos discovery）
@@ -192,10 +210,38 @@ CP_URL=http://host.docker.internal:18081 INTERNAL_TOKEN=... JWT_SECRET=... \
 REDIS_HOST=host.docker.internal sh register_prod_routes.sh
 ```
 
-**测试**：`cd gateway-plugins && lua tests/run.lua`（131/131）· `agent-gateway-control/./mvnw test`（112/112，**需 etcd**）。
+### 8.1 前置依赖
+
+| 组件 | 地址 | 必需 | 说明 |
+| --- | --- | --- | --- |
+| Docker / Compose | — | ✅ | 数据面 APISIX(:19080) + etcd(:12379) + 控制面依赖的 MySQL/Redis |
+| Nacos | `127.0.0.1:8848` | 用 discovery 时 | 服务发现（`dubhe-user-center` / `mcp-tool-server`） |
+| MySQL | 控制面 `dubhe_hub` 库 | 控制面必需 | Flyway 自动迁移 |
+| Redis | `:6379` | 数据面必需 | 限流共享计数（fail-open） |
+
+### 8.2 全系统启动顺序（自底向上）
+
+```
+1. MySQL :13306（开发库）+ Redis :6379
+2. DubheHub 数据面 :19080（docker compose）+ 控制面 :18081   ← 本系统
+3. user-center :18090（AS / JWKS 提供方；网关的 jwks_url 指向它）
+4. YiBot :8000 · HolaRAG :8080 · mcp-servers :8090
+5. Chatte :5173 · Station :5174
+```
+
+> 顺序不可颠倒：网关的 JWKS 依赖 user-center；业务路由依赖 user-center 的令牌签发。
+
+### 8.3 验证
+
+```bash
+curl -s http://127.0.0.1:19080/.well-known/openid-configuration | head -c 120  # 数据面可达
+curl -s http://127.0.0.1:19180/apisix/admin/routes -H 'X-API-KEY: <key>' | head -c 200  # 路由已注册
+```
+
+**测试**：`cd gateway-plugins && lua tests/run.lua`（132/132）· `agent-gateway-control/./mvnw test`（112/112，**需 etcd**；`ConfigPushTest` 与并行用例共享 etcd 配置键，**全量并行**下偶发版本号竞态，单跑全绿）。
 时钟/RNG/HTTP/Redis 客户端一律注入，不依赖真实时间与网络。
 
-## 8. 标准化错误码
+## 9. 标准化错误码
 
 | HTTP | code | 场景 |
 |---|---|---|
@@ -205,7 +251,56 @@ REDIS_HOST=host.docker.internal sh register_prod_routes.sh
 | 429 | `RATE_LIMITED / CONN_LIMIT` | 限流（含 retry_after）/ SSE 并发超限 |
 | 503 | `CIRCUIT_OPEN` | 熔断打开快速失败 |
 
-## 9. 路线图
+## 10. 接入指引（怎么把服务/前端接进网关）
+
+### 10.1 三类接入方
+
+| 接入类型 | 典型 | 认证方式 | 接入动作 |
+| --- | --- | --- | --- |
+| **A 前端** | Chatte :5173 / Station :5174 | 用户 access（RS256，user-center 签发） | 前端只改 `VITE_API_BASE_URL` 指向网关；OIDC 端点由网关直通（`/oauth` `/portal`），无需注册 |
+| **B 后端服务** | YiBot :8000 / mcp-servers :8090 | agent-token（HS256，密钥 K）+ OBO 传递用户 access | ① 工具注册（scope 模板 + owner_param）② 授权 scopes ③ 取 agent-token ④ 带 `X-On-Behalf-Of` 调 MCP 路由 |
+| **C 新增路由** | 新的业务面 / 引擎面 | 按模式选 `auth` / `sse` / `mcp` | 在 `deploy/register_prod_routes.sh` 加一段并注册路由（`PHASE=add` 先加、`switch` 后切） |
+
+### 10.2 路由与模式对照
+
+| 路由 | 模式 | 上游 | 鉴权 | 治理 |
+| --- | --- | --- | --- | --- |
+| `/oauth/*` `/.well-known/*` `/portal/*` | 直通（限流） | user-center | 端点自带 | IP 限流（60/分） |
+| `/admin/*` | `auth` | user-center | RS256 验签 → 身份头注入 | 限流 + scope 校验 |
+| `/user/*` `/chat/*` `/rag/api/*` | `auth` | YiBot / HolaRAG | 同上 | 限流 + scope 校验 |
+| `/agent/v1/chat/completions` | `sse` | YiBot | HS256 + 密钥 K | 心跳 / 双通道取消 / 并发保护 |
+| `/agent/v1/mcp/*` | `mcp` | mcp-servers（discovery） | agent-token + scope L1/L2 | 凭证即焚 + 熔断 + 限流 |
+
+### 10.3 调用示例
+
+```bash
+# A 前端：授权码换令牌（公共客户端：只带 client_id + PKCE）
+curl -X POST http://127.0.0.1:19080/oauth/token \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  --data-urlencode 'grant_type=authorization_code' --data-urlencode 'code=CODE' \
+  --data-urlencode 'code_verifier=VERIFIER' \
+  --data-urlencode 'redirect_uri=http://localhost:5173/callback' \
+  --data-urlencode 'client_id=chatte'
+
+# B 后端：MCP 工具调用（agent-token + OBO 用户令牌）
+curl -X POST http://127.0.0.1:19080/agent/v1/mcp/yibot-tools \
+  -H "Authorization: Bearer $AGENT_TOKEN" \
+  -H "X-On-Behalf-Of: $USER_ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search_knowledge_base","arguments":{"query":"感冒"}}}'
+```
+
+### 10.4 接入自检清单
+
+- [ ] 工具已在控制面注册（scope 模板 + owner_param 存在性校验通过）
+- [ ] 该 agent 的 scopes 已显式授权（否则签发端点拒绝出 token）
+- [ ] 路由已在 `register_prod_routes.sh` 注册并生效（`GET /apisix/admin/routes` 可见）
+- [ ] CORS 白名单包含本前端来源（`CORS_ALLOW_ORIGINS`）
+- [ ] 令牌算法与路由匹配：用户路由走 RS256/JWKS，服务路由走 HS256 + 密钥 K
+
+---
+
+## 11. 路线图
 
 | 阶段 | 内容 | 状态 |
 |---|---|---|
