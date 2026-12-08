@@ -1,0 +1,12 @@
+# 构建产物
+target/
+node_modules/
+
+# IDE / 本地垃圾文件
+.idea/
+*.iml
+.DS_Store
+
+# 本地环境变量与密钥（含密钥，禁止入库）
+.env
+.env.local

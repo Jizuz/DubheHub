@@ -106,9 +106,17 @@ function M.sign_for_test(claims, secret)
 end
 
 function M.new(conf)
-    assert(conf and conf.secret, "conf.secret 必填")
+    assert(conf, "conf 必填")
+    -- secret 仅在 secret 身份来源（HS256 + 密钥 K，服务/Agent 路由）下必填；
+    -- jwt_payload 身份来源（用户路由，RS256）由 APISIX 内置 jwt-auth 验签，
+    -- 本层不持任何密钥——「网关只持公钥」的密钥面收敛要求。
+    local identity_from = conf.identity_from or "secret"
+    if identity_from == "secret" then
+        assert(conf.secret, "conf.secret 必填（secret 身份来源）")
+    end
     local self = setmetatable({}, { __index = M })
     self.secret = conf.secret
+    self.identity_from = identity_from
     self.leeway = conf.leeway or 0
     self.now = conf.now or os.time
     return self
@@ -129,6 +137,35 @@ function M:verify_token(token, kind)
         return nil, err(401, "JWT_EXPIRED", kind .. " token 已过期")
     end
     return claims
+end
+
+--- 从「已验签载荷」构造身份（用户路由）。
+---
+--- 用户令牌为 RS256（用户中心签发，公钥来自 JWKS / 静态注入）——验签由
+--- APISIX 内置 jwt-auth 插件完成（不重复实现密码学），本层只消费**已验签**的载荷：
+--- 取 sub / exp / scopes，做过期复核，并产出与 HS256 路径同构的身份对象。
+---
+--- @param payload 已验签载荷（表）；为 nil 表示未携带
+--- @param kind 身份种类（用于错误信息）
+--- @return identity 身份对象；失败返回 nil + 错误
+function M:identity_from_payload(payload, kind)
+    kind = kind or "user"
+    if not payload or type(payload) ~= "table" then
+        return nil, err(401, "JWT_MISSING", kind .. " token 缺失")
+    end
+    local exp = tonumber(payload.exp)
+    if exp == nil or exp + (self.leeway or 0) < self.now() then
+        return nil, err(401, "JWT_EXPIRED", kind .. " token 已过期")
+    end
+    if not payload.sub then
+        return nil, err(401, "JWT_BAD_SIGNATURE", kind .. " token 缺少 sub")
+    end
+    return true, {
+        agent_id = payload.sub,
+        user_id = payload.sub,
+        scopes = payload.scopes or {},
+        mode = "user",
+    }
 end
 
 function M:authenticate(headers)

@@ -5,6 +5,8 @@
 --   access = JWT 鉴权 → 报文校验 → 限流 → 熔断 → 策略 → L1/L2 权限 → 凭证注入
 --   log    = 调用审计留痕 + 凭证即焚（调用结束=上游响应完成）
 local payload_validate = require("src.payload_validate")
+local json = require("src.json")
+local rsa_verify = require("src.rsa_verify")
 local scope_authz = require("src.scope_authz")
 local credential_inject = require("src.credential_inject")
 
@@ -225,8 +227,57 @@ function _M:access_auth(ctx)
     local c = self.conf
     local core_api = self.core
     -- 1) JWT 鉴权（用户 token 或服务 token）
-    local ok_id, identity = c.jwt:authenticate(
-        core_api.request.headers())
+    -- 用户路由：RS256 由 APISIX 内置 jwt-auth 验签（JWKS / 静态公钥），
+    -- 本层只消费已验签载荷（jwt_payload）；服务/Agent 路由：维持 HS256 + 密钥 K。
+    local ok_id, identity
+    if c.jwt_identity_from == "rs256" then
+        -- 用户令牌：网关**自验签**（RS256 + JWKS 公钥，用户中心签发）
+        -- 公钥只在 init/定时器里拉取（请求线程只读缓存，不做阻塞 I/O）。
+        local headers = core_api.request.headers()
+        local authz = headers["Authorization"] or headers["authorization"]
+        local token = authz and authz:match("^Bearer%s+(%S+)$")
+        local payload, verr
+        if not token then
+            verr = "user token 缺失"
+        else
+            local header = rsa_verify.header_of(token)
+            if not header then
+                verr = "令牌头非法"
+            else
+                local pem, perr = rsa_verify.pem_for_kid(c.jwks_url, header.kid)
+                if not pem then
+                    verr = perr
+                else
+                    payload, verr = rsa_verify.verify_rs256(token, pem)
+                end
+            end
+        end
+        if not payload then
+            -- kid 未命中（新 kid 上线 / 轮换期）：异步刷新 JWKS，本次请求拒绝
+            if ngx and ngx.timer and ngx.timer.at then
+                ngx.timer.at(0, function()
+                    rsa_verify.refresh(c.jwks_url)
+                end)
+            end
+            return self:_deny(ctx, {
+                status = 401, code = "JWT_INVALID",
+                code_space = "GATEWAY", message = tostring(verr or "令牌校验失败"),
+            })
+        end
+        ok_id, identity = c.jwt:identity_from_payload(payload, "user")
+    elseif c.jwt_identity_from == "jwt_payload" then
+        -- APISIX 内置 jwt-auth 的 store_in_ctx=true 把已验签载荷放在 ctx.jwt_auth_payload
+        -- （ctx 字段，非 ctx.var）——APISIX 核心未提供 request.var，故无其它回退。
+        local payload = ctx.jwt_auth_payload
+        if type(payload) == "string" then
+            local ok_json, decoded = pcall(json.decode, payload)
+            payload = (ok_json and decoded) or nil
+        end
+        ok_id, identity = c.jwt:identity_from_payload(payload, "user")
+    else
+        ok_id, identity = c.jwt:authenticate(
+            core_api.request.headers())
+    end
     if not ok_id then
         return self:_deny(ctx, identity)
     end

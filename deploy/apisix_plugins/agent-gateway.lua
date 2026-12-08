@@ -3,11 +3,19 @@
 -- src/apisix_agent_gateway.lua（数据面纯逻辑，本地 Lua 测试已覆盖）。
 local core = require("apisix.core")
 local AG = require("src.apisix_agent_gateway")
+local rsa_verify = require("src.rsa_verify")
 
 local schema = {
     type = "object",
     properties = {
         jwt_secret = { type = "string", minLength = 1 },
+        -- 身份来源：secret（HS256 + 密钥 K，服务/Agent 路由）| jwt_payload
+        -- （用户路由：RS256 由 APISIX 内置 jwt-auth 以 JWKS / 静态公钥验签，
+        --   本插件只消费已验签载荷——不重复实现密码学，两套算法不混用）
+        jwt_identity_from = { type = "string",
+            enum = { "secret", "jwt_payload", "rs256" }, default = "secret" },
+        -- 用户令牌验签公钥来源（JWKS 地址）——jwt_identity_from=rs256 时必填
+        jwks_url = { type = "string" },
         mcp_id = { type = "string" },
         default_timeout = { type = "integer", minimum = 1 },
         -- 集成阶段内嵌策略（11.3 换 etcd 动态下发）
@@ -48,11 +56,19 @@ local schema = {
         sse_idle_timeout = { type = "integer", minimum = 1 },
         sse_total_timeout = { type = "integer", minimum = 1 },
     },
-    required = { "jwt_secret" },
+    -- jwt_secret 仅在 secret 身份来源下必填（rs256 模式由本插件以 JWKS 公钥验签）
+    anyOf = {
+        { required = { "jwt_secret" } },
+        { required = { "jwt_identity_from" },
+          properties = { jwt_identity_from = { enum = { "jwt_payload", "rs256" } } } },
+    },
 }
 
 local _M = {
     version = 0.1,
+    -- APISIX 的 priority 是「大者先执行」：本插件须**晚于**内置 jwt-auth(2510)
+    -- 运行，才能读到 jwt-auth 验签后的载荷（ctx.jwt_auth_payload）。
+    -- 故 priority 取小于 2510 的值（500）。
     priority = 500,
     name = "agent-gateway",
     schema = schema,
@@ -162,8 +178,11 @@ local function build_conf(conf)
     return {
         jwt = jwt.new({
             secret = conf.jwt_secret,
+            identity_from = conf.jwt_identity_from or "secret",
             leeway = conf.jwt_leeway or 0,
         }),
+        jwt_identity_from = conf.jwt_identity_from or "secret",
+        jwks_url = conf.jwks_url,
         ratelimit = build_ratelimit(),
         circuit = cb.new({
             error_threshold = 0.5,
@@ -244,9 +263,38 @@ local function build_conf(conf)
     }
 end
 
+--- 路由配置的指纹——配置变了必须重建 adapter。
+---
+--- 背景：adapter 按 route_id 缓存，若只按 route_id 命中，改了路由配置
+--- （切验签方式 / 换 JWKS 地址 / 换共享密钥）仍会用**旧配置**，
+--- 直到 worker 重启才生效——配置变更「看起来没生效」且静默沿用旧凭据。
+local function conf_fingerprint(conf)
+    return table.concat({
+        tostring(conf.mode),
+        tostring(conf.jwt_secret),
+        tostring(conf.jwt_identity_from),
+        tostring(conf.jwks_url),
+        tostring(conf.mcp_id),
+        tostring(conf.cred_id),
+        tostring(conf.backend),
+        tostring(conf.redis_host),
+        tostring(conf.redis_port),
+        tostring(conf.rate),
+        tostring(conf.burst),
+        tostring(conf.policy_from_etcd),
+        tostring(conf.credentials_from_etcd),
+    }, "|")
+end
+
 local function get_adapter(conf, ctx)
     local key = tostring(ctx and ctx.route_id or "default")
-    local a = adapters[key]
+    local fingerprint = conf_fingerprint(conf)
+    local cached = adapters[key]
+    local a = cached and cached.adapter
+    if a and cached.fingerprint ~= fingerprint then
+        -- 配置已变：丢弃旧 adapter（否则静默沿用旧凭据）
+        a = nil
+    end
     if not a then
         a = AG.new(build_conf(conf))
         if conf.mode == "sse" or conf.mode == "sse_cancel" then
@@ -268,9 +316,31 @@ local function get_adapter(conf, ctx)
                     (wsse.cancelled_upstreams or 0) + 1
             end
         end
-        adapters[key] = a
+        adapters[key] = { adapter = a, fingerprint = fingerprint }
     end
     return a
+end
+
+--- rewrite 阶段：预热用户令牌验签公钥（JWKS）。
+---
+--- rs256 身份来源下，验签需要用户中心的 JWKS 公钥。拉取是阻塞操作，
+--- 故放在 rewrite 阶段（APISIX 的 openid-connect 同样在 rewrite 里做发现拉取）；
+--- access 阶段的验签只读缓存，不做网络 I/O。
+function _M.rewrite(conf, ctx)
+    if (conf.jwt_identity_from or "secret") ~= "rs256" then
+        return
+    end
+    if not conf.jwks_url then
+        core.log.error("jwt_identity_from=rs256 须配置 jwks_url")
+        return
+    end
+    local state = rsa_verify.cache_state()
+    if state.url ~= conf.jwks_url or rsa_verify.cache_expired() then
+        local ok, err = rsa_verify.warm(conf.jwks_url)
+        if not ok then
+            core.log.error("JWKS 预热失败: ", tostring(err))
+        end
+    end
 end
 
 function _M.access(conf, ctx)

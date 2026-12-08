@@ -166,6 +166,8 @@ plugins:
 - cors
 # 登录/续期直通路由 IP 限流（register_prod_routes.sh R23/R24）
 - limit-count
+# 注：用户令牌验签由 agent-gateway 插件自实现（src/rsa_verify.lua，RS256 + JWKS 公钥），
+# 不依赖内置 jwt-auth（该版本 jwt-auth 不支持 JWKS 地址，且匿名消费者路径不写已验签载荷）。
 stream_plugins:
 - ip-restriction
 - limit-conn

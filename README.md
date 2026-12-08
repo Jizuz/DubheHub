@@ -10,7 +10,7 @@
 |---|---|
 | 架构 | APISIX 数据面（Lua 插件链）+ SpringBoot 控制面（etcd 配置下发） |
 | 流量模式 | `mcp` / `sse` / `sse_cancel` / `auth` 四模式单插件 |
-| 测试基线 | 数据面 **109/109**（Lua 纯逻辑核心）· 控制面 **96/96**（JUnit5） |
+| 测试基线 | 数据面 **131/131**（Lua 纯逻辑核心，本地可直接跑）· 控制面 **112/112**（JUnit5，**需 etcd 环境**——`deploy/docker-compose.yml` 起 etcd 后方可跑；`ConfigPushTest` 与并行用例共享同一 etcd 配置键，**全量并行**下偶发版本号竞态，单跑全绿） |
 | 生产路由 | `register_prod_routes.sh` 五组路由（R20-R25），零 mock |
 
 ---
@@ -19,7 +19,7 @@
 
 ```
 Chatte 前端 :5173
- │ Bearer {用户access(HS256·K, sub+scopes)}          ┌────────────────────────┐
+ │ Bearer {用户access(RS256·JWKS, sub+scopes)}        ┌────────────────────────┐
  ├──────────────────────────────────────────────────▶│  DubheHub APISIX :19080 │
  │ ②SSE 对话    ③业务接口(/user /chat /rag)          │  （唯一流量入口）        │
  │                                                  └─────┬──────────────┬───┘
@@ -51,10 +51,15 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
 | **mcp** | `/agent/v1/mcp/yibot-tools*` | JWT 验签 → JSON-RPC 校验 → 限流（Redis）→ 熔断 → **Scope 权限 L1 本地/L2 在线** → 凭证信封解密注入（即焚）→ Nacos discovery 转发 → 响应兜底脱敏 → 审计 | mcp-servers |
 | **sse** | `/agent/v1/chat/completions` | 验签 → 用户维度并发上限 → 建流（心跳 `: keepalive` / idle 按最后 chunk 计 / 总超时）→ chunk **零改写透传** → 脏分片过滤 | YiBot OpenAI 端点 |
 | **sse_cancel** | `/agent/v1/chat/cancel` | 幂等取消：TCP 断连感知 + cancel API 共享取消通道，上游仅收到一次有效取消，`stream.terminated` 标准化收尾 | YiBot cancel |
-| **auth** | `/user/* /chat/* /rag/*` | 验签 → Redis 用户维度限流 → **剥离外部伪造 X-User-Id → 注入网关身份头**（X-User-Id / X-User-Scopes）→ **注入共享凭证**（配置了 `cred_id` 的路由）→ 透传 | YiBot 业务路由 |
+| **auth** | `/user/* /chat/*` | **jwt-auth 验签（RS256 + JWKS，用户中心签发）** → 取已验签载荷的 sub/exp/scopes → Redis 用户维度限流 → **剥离外部伪造 X-User-Id → 注入网关身份头**（X-User-Id / X-User-Scopes）→ **注入共享凭证**（配置了 `cred_id` 的路由）→ 透传 | YiBot 业务路由 |
+| **auth** | `/admin/*` | 同上（RS256/JWKS 验签）+ admin scope 判定在用户中心侧（方法级 @PreAuthorize） | **user-center（管理面）** |
 | **auth** | `/rag/api/*` | 同上（auth 模式）+ 共享凭证（`cred-rag-engine-001`） | **HolaRAG（RAG 引擎）** |
 
-直通路由（`/user/login`、`/user/token/refresh`）：免鉴权 + IP 限流防撞库。
+直通路由（`/oauth/*`、`/.well-known/*`、`/portal/*`）：免鉴权 + IP 限流 → **user-center**
+（身份域已迁出：原 `/user/login`、`/user/token/refresh` 路由下线）。
+
+> **两套算法不混用**：用户令牌 = RS256（公钥来自用户中心 JWKS，网关只持公钥）；
+> agent-token = HS256 + 密钥 K（服务身份，不并入用户签发权威）。
 
 **R26（`/rag/api/*` → RAG 引擎）为什么直达而不经 YiBot 中转**：
 
@@ -84,12 +89,12 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
 
 ## 3. 统一身份契约（一份令牌全链路）
 
-**网关根密钥 K** 三处同源（网关路由 `jwt_secret` / YiBot `JWT_SECRET` / 控制面 `AGENT_GW_JWT_SECRET`），全部 HS256：
+**用户令牌与 agent-token 分属两个签发权威**（不合并、不混用算法）：
 
-| 令牌 | 签发方 | claims | 用途 |
-|---|---|---|---|
-| 用户 access | **YiBot `/user/login`**（升格 session-service 角色） | `sub` + `scopes` + type/jti/exp（30min） | 前端 → 网关全部路由；refresh 独立密钥不经网关 |
-| agent-token | 控制面 `/internal/agent/token` | `sub=agentId` + `scopes` + exp | YiBot 后端 → 网关 MCP 路由（服务身份） |
+| 令牌 | 签发方 | 算法 / 密钥 | claims | 用途 |
+|---|---|---|---|---|
+| 用户 access | **user-center**（`/oauth/token`） | **RS256 / JWKS 公钥**（网关只持公钥） | `sub` + `scopes` + uid/mobile/role/type/jti/exp（30min） | 前端 → 网关全部路由；refresh 经用户中心续期（不经网关） |
+| agent-token | 控制面 `/internal/agent/token` | HS256 / 密钥 K（三处同源：网关 `jwt_secret` / 控制面 `AGENT_GW_JWT_SECRET`） | `sub=agentId` + `scopes` + exp | YiBot 后端 → 网关 MCP 路由（服务身份） |
 
 > **agent-token 的 scopes 须先授权**：签发端点**只授予该 agent 已被显式登记的 scope**，
 > 未登记即拒绝签发（fail-safe）——「授予某个 Agent 知识库写权限」因此是一次
@@ -130,7 +135,8 @@ scope 只收窄、绝不扩大（见 HolaRAG README §2.10 / §7.1.1）。
 
 | 模块 | 职责 |
 |---|---|
-| `jwt_scope_auth.lua` | HS256 验签 + scopes 提取 + OBO 委托（同密钥验用户令牌） |
+| `jwt_scope_auth.lua` | 令牌复核：HS256 验签（agent-token，服务身份）+ **已验签载荷取身份**（用户令牌）+ scopes 提取 + OBO 委托 |
+| `rsa_verify.lua` | 用户令牌 RS256 验签：JWKS 公钥（用户中心）+ JWK→PEM(DER 自实现) + kid 轮换未命中即拒 + 算法白名单只认 RS256 |
 | `prompt_guard.lua` | Prompt 注入/越狱/违规拦截（规则热更新） |
 | `payload_validate.lua` | OpenAI chat 参数 / JSON-RPC 2.0 结构校验 |
 | `gov_ratelimit.lua` | 多维令牌桶（**memory 后端**，测试/单机） |
@@ -186,7 +192,7 @@ CP_URL=http://host.docker.internal:18081 INTERNAL_TOKEN=... JWT_SECRET=... \
 REDIS_HOST=host.docker.internal sh register_prod_routes.sh
 ```
 
-**测试**：`cd gateway-plugins && lua tests/run.lua`（109/109）· `./mvnw test`（96/96）。
+**测试**：`cd gateway-plugins && lua tests/run.lua`（131/131）· `agent-gateway-control/./mvnw test`（112/112，**需 etcd**）。
 时钟/RNG/HTTP/Redis 客户端一律注入，不依赖真实时间与网络。
 
 ## 8. 标准化错误码
