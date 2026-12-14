@@ -330,6 +330,26 @@ curl -X POST http://127.0.0.1:19080/agent/v1/mcp/yibot-tools \
 | P2 | Token 配额看板 / 网关侧配额拦截 | 规划 |
 | P3 | 流量镜像 / 故障注入 | 规划 |
 
+## 剩余待完成项与未来规划
+
+> 更新于 2026-12-13（merge-dubhe-llm-into-agent-gateway 实施完成并归档后）。上面「交付进度」表中的 W8/P2/P3 为阶段级事项，本节收录**工程级**剩余项与规划，避免散落在变更目录里。
+
+### 近期待完成（merge 变收尾的生产上线动作）
+
+- [ ] 统一控制面部署：新 jar 含 V4 幂等迁移（`llm_flyway_history` 已建过表的环境自动空跑、数据零丢失）
+- [ ] 停 :18082 旧 dubhe-llm 进程，确认无流量后回收端口
+- [ ] dubhe-llm-proxy 配置刷新：`usage.base-url` → :18081，token 与控制面 `internal.access.token` 同源
+- [ ] 孤儿表处置：`llm_flyway_history` 归档/重命名（历史迁移记录留存，便于审计追溯）
+- [ ] openspec 归档补齐：add-agent-gateway / add-agent-scope-grant / add-business-route-shared-credential 三变更归档，能力规格提升至主 specs（当前主 specs 仅 llm-control-plane 一个能力）
+
+### 未来规划（候选变更，按优先级）
+
+| 优先级 | 方向 | 说明 |
+| --- | --- | --- |
+| P2 | **LLM 用户额度治理域** | 现状：配额计量入账已在 llm-proxy（Redis 键 `quota:llm:{uid}:{yyyymmdd}`），但上限值散落业务方本地配置（YiBot `LLM_DAILY_TOKEN_QUOTA=50000`）、超额判定（42901）留在业务侧——其他业务方接入需各自重写拦截。收口方案：控制面新增 `t_llm_quota_rule`（per-user/per-tier 每日 token 或金额上限）→ 随治理面下发 → **llm-proxy 入口统一拦截** → 业务侧删除本地 check 与硬编码；同时是「交付进度」表 P2 配额看板/网关侧拦截的数据基础 |
+| P3 | etcd CAS 双实现合并 | `EtcdConfigStore`（agent 域）与 `LlmPolicyStore`（llm 域）两套 etcd CAS/watch 结构相近，合并为通用组件可降维护成本；注意两域键空间与 envelope 结构差异（见 merge 变更 design 方案 C 的边界说明） |
+| P3 | 配置前缀统一 | `dubhe-llm-proxy` 配置仍用历史前缀 `llm-proxy.*`，统一为 `dubhe-llm-proxy.*` 属破坏性变更——需一次性切换并给出兼容期迁移说明 |
+
 ## 相关文档
 
 - 设计方案全文：[`Agent网关方案.md`](./Agent网关方案.md)（数据库模型/容量规划/监控告警）
