@@ -1,6 +1,7 @@
 -- 6.1（红）jwt-scope-auth：JWT 验签、过期 401（sse-S2）、
 -- OBO 模式取用户 Token scopes（authz-S6 委托语义）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local sha = require("src.sha256")
 local jwt_auth = require("src.jwt_scope_auth")

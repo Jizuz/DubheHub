@@ -1,6 +1,7 @@
 -- 7.7（红）策略缓存与主动失效：etcd 推送失效后秒级生效（authz-S6）、
 -- 版本防旧覆新（与控制面 putIfNewer 对应）、TTL 内本地兜底。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local cache_mod = require("src.policy_cache")
 local sa = require("src.scope_authz")

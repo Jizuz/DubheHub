@@ -1,6 +1,7 @@
 -- 10.7（红）obs-trace：MCP 调用全量审计留痕（audit-S1 数据面侧）、
 -- traceId 贯穿检索、指标计数埋点。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local obs = require("src.obs_trace")
 

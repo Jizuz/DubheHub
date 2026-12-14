@@ -1,0 +1,48 @@
+spring:
+  application:
+    name: dubhe-agent-gateway
+  datasource:
+    # 开发环境使用本机 MySQL（用户指定库 dubhe_hub，账号仅对该库有权限）
+    url: jdbc:mysql://127.0.0.1:3306/dubhe_hub?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    username: dubhe_hub
+    password: dubhe
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    table: agent_gw_flyway_history
+    clean-disabled: true
+
+mybatis:
+  configuration:
+    map-underscore-to-camel-case: true
+
+server:
+  # 契约统一控制面端口 18081（8081 被 rmqbroker 占用故定此口；
+  # YiBot / llm-proxy / compose 侧均按 18081 对接）
+  port: 18081
+
+agent-gateway:
+  internal-token: ""   # /internal/* 双校验内部 token，生产由环境变量注入
+  # unify-gateway：agent-token 签发根密钥 K（与网关路由 jwt_secret、YiBot JWT_SECRET 三处同源；
+  # 生产由环境变量注入，默认空 = 签发端点 fail-fast，不影响其他端点）
+  jwt:
+    secret: e61ffe40a2fd5ed45429735012a1634f1643b7b22c01dddfac2f8a53c47a6ad0
+  token:
+    # agent-token 签发的 scope 白名单：默认开启（fail-safe）——
+    # Agent 未被显式授权的 scope 一律拒绝签发。
+    # 置 false 仅供灰度期临时回退到旧行为（要什么给什么），**生产必须保持 true**。
+    # 上线顺序：先在 /internal/agent/scopes 登记各 Agent 的授权，再保持本项为 true。
+    scope-allowlist-enabled: true
+
+# unify-gateway：/internal/* 内网隔离生产配置（IP 白名单 + 内部令牌双校验）
+internal:
+  access:
+    token: 188817e9643d2fb1a13c88e2cda4421a          # 生产必配强随机；未配置时跳过 token 校验（开发模式）
+    allow-ips: 127.0.0.1,::1,172.16.0.0/12  # 生产追加 APISIX 容器网段
+    trust-forwarded: false                      # 不信任 X-Forwarded-For（直连拓扑）
+
+# unify-gateway（G1）：etcd 配置下发存储；enabled=true 时 EtcdConfigStore @Primary 覆盖内存实现
+dubhehub:
+  etcd:
+    enabled: true
+    endpoints: http://127.0.0.1:12379

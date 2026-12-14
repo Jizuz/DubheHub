@@ -1,5 +1,6 @@
 -- 6.3（红）payload-validate：非法 JSON-RPC 报文拒绝（mcp-S2）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local validator = require("src.payload_validate")
 local json = require("src.json")

@@ -41,5 +41,15 @@
 - [x] 数据库脚本评审（V3：只增表与增列）
 - [x] 配置变更提交（开关默认 true）
 - [x] 回滚方案（开关置 false 即回旧行为，无需回滚表结构）
-- [x] 各 Agent 授权行登记（**开关开启的前置条件**；示例：`INSERT INTO t_agent_scope_grant (agent_id, scope_pattern, remark) VALUES ('agent-chatte', 'kb:*:write', 'chatte 知识库管理后台')`）
+- [x] 各 Agent 授权行登记（**开关开启的前置条件**）
+  - 已登记（`dubhe_hub.t_agent_scope_grant`，2026-12-01）：
+    `agent-chatte` / `kb:*:write` / id=11 / creator=admin
+    —— Chatte 知识库管理后台：管理面写操作（编辑/软删/恢复/重建索引）。
+    scope 通配只放宽功能授权，数据可见范围仍由 HolaRAG 侧 acl_user_group 绑定决定
+    （未绑定则恒不可见）。
+  - 登记后端到端复验：`POST /internal/agent/token`
+    - `agent-chatte` + `kb:*:write` → 200，签出令牌
+    - `agent-chatte` + `rights:*:write` / `kb:hr:read` → 400 `SCOPE_NOT_GRANTED`
+    - 未登记 agent + `kb:*:write` → 400（fail-safe）
+    - 审计表：ISSUED / REJECTED 均留痕，拒绝原因含未命中的 scope
 - [x] 测试回归完成

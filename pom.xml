@@ -21,17 +21,36 @@
 
   <!--
     聚合范围说明：
-    - agent-gateway-control : Java 17 + Spring Boot 控制面（Maven 模块）
-    - gateway-plugins       : Lua 5.4 插件（测试：cd gateway-plugins && lua tests/run.lua）
-    - deploy / openspec     : 部署脚本与规格文档，不参与构建
+    - dubhe-agent-gateway : Java 17 + Spring Boot 统一控制面（agent + llm 产品域，Maven 模块）
+    - dubhe-llm-proxy     : Java 17 + Spring Boot WebFlux 数据面·模型调用（Maven 模块）
+    - gateway-plugins     : Lua 5.4 插件（测试：cd gateway-plugins && lua tests/run.lua）
+    - contracts           : 跨应用契约（JSON 事实源，两侧测试各自断言，不参与构建）
+    - deploy / openspec   : 部署脚本与规格文档，不参与构建
   -->
   <modules>
-    <module>agent-gateway-control</module>
+    <module>dubhe-agent-gateway</module>
+    <module>dubhe-llm-proxy</module>
   </modules>
 
   <properties>
     <java.version>17</java.version>
   </properties>
+
+  <!-- 跨模块共享依赖的版本收口：避免两个模块各自声明版本导致漂移 -->
+  <dependencyManagement>
+    <dependencies>
+      <dependency>
+        <groupId>io.etcd</groupId>
+        <artifactId>jetcd-core</artifactId>
+        <version>0.7.7</version>
+      </dependency>
+      <dependency>
+        <groupId>org.mybatis.spring.boot</groupId>
+        <artifactId>mybatis-spring-boot-starter</artifactId>
+        <version>3.0.3</version>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
 
   <!-- 仓库统一在父 POM 声明：aliyun 优先、central 兜底，全部子模块继承 -->
   <repositories>

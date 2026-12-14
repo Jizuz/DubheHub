@@ -1,6 +1,7 @@
 -- 7.3（红）scope-authz L1 本地判定：伪造资源 ID 拒绝 403（authz-S2）、
 -- 未授权工具默认拒绝（authz-S3）、命中放行零 RPC（authz-S1）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local sa = require("src.scope_authz")
 

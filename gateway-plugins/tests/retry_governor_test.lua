@@ -1,6 +1,7 @@
 -- 8.5（红）gov-ratelimit 重试强管控：L1 幂等查询指数退避重试（traffic-S3）、
 -- L2 高危写零重发（traffic-S4）、参数控制面热更新（traffic-S5）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local retry = require("src.retry_governor")
 

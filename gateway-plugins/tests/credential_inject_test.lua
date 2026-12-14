@@ -1,6 +1,7 @@
 -- 9.1（红）credential-inject：凭证注入 Header/meta 转发（mcp-S1）、
 -- 调用后内存即焚与日志零明文（mcp-S3）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local ci = require("src.credential_inject")
 

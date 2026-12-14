@@ -1,6 +1,7 @@
 -- 10.5（红）sse-governance 连接保护与分片校验：
 -- 并发上限拒绝（sse-S7）、脏分片过滤（sse-S8）、灰度按新连接生效（sse-S9）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local sg = require("src.sse_governance")
 

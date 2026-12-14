@@ -1,6 +1,7 @@
 -- 6.5（红）prompt-guard：注入拦截（S1）、正常样本零误杀（S2）、
 -- MCP params 递归检测（S3）、规则热更新（S4）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local guard = require("src.prompt_guard")
 

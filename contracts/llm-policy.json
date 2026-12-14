@@ -1,0 +1,131 @@
+{
+  "contract": "llm-policy",
+  "version": 1,
+  "description": "控制面 llm 域下发给 dubhe-llm-proxy 的模型治理策略。与 gateway-policy 同构（etcd 下发 + version 防旧覆新 + 消费方本地缓存），但面向模型调用：路由候选链、容灾参数、限流、超时、价目。dubhe-llm-proxy 落地前本文件即为契约事实源。",
+  "producer": "dubhe-agent-gateway:com.dubhehub.agentgateway.llm",
+  "consumer": "dubhe-llm-proxy（待落地）",
+  "transport": {
+    "kind": "etcd",
+    "key_prefix": "/dubhehub/llm_gateway/policy/",
+    "key_suffix": "{modelCode}",
+    "value_format": "json",
+    "note": "按模型别名 modelCode 下发——与 gateway-policy 按 mcpId 下发同构"
+  },
+  "root": {
+    "required": ["version"],
+    "fields": {
+      "version": {
+        "type": "number",
+        "description": "策略版本号，单调递增。dubhe-llm-proxy 据此做防旧覆新。与 gateway-policy 同规则。"
+      },
+      "model_code": {
+        "type": "string",
+        "description": "业务语义模型别名（如 med-compose）。治理维度以此为准，非厂商模型名。",
+        "example": "med-compose"
+      },
+      "candidates": {
+        "type": "array",
+        "description": "有序候选链。dubhe-llm-proxy 按数组序尝试；SWITCHABLE 故障时切到下一候选。",
+        "items": {
+          "required": ["provider", "upstream_model", "base_url", "credential_id", "timeout_ms"],
+          "fields": {
+            "seq": { "type": "number", "description": "切换顺序，小的优先" },
+            "provider": { "type": "string", "description": "厂商标识（dashscope / zhipu / ...）" },
+            "upstream_model": { "type": "string", "description": "厂商侧模型标识" },
+            "base_url": { "type": "string", "description": "厂商 base_url" },
+            "credential_id": { "type": "string", "description": "→ t_credential.cred_id；dubhe-llm-proxy 每次调用据此实时取明文（不缓存）" },
+            "timeout_ms": { "type": "number", "description": "单候选超时（毫秒）。生产默认 30000。" },
+            "capabilities": {
+              "type": "array",
+              "items": { "type": "string" },
+              "optional": true,
+              "description": "能力位标记（function_calling / json_schema / streaming / vision）。dubhe-llm-proxy 必须只把带 tools 或 response_format 的请求路由到具备对应能力的候选。"
+            },
+            "fallback_allowed": {
+              "type": "boolean",
+              "optional": true,
+              "description": "是否允许切换到该候选。临床结论类输出（med-compose）须为 false，防止静默降级到低档位模型。"
+            }
+          }
+        }
+      },
+      "retry": {
+        "type": "object",
+        "description": "重试与超时预算",
+        "fields": {
+          "max_attempts": { "type": "number", "description": "单请求总尝试数上限（含重试与切换）。P95 实测值应显著低于此。" },
+          "total_budget_ms": { "type": "number", "description": "候选链总预算（毫秒），硬上限" },
+          "backoff_base_ms": { "type": "number", "description": "指数退避基数（毫秒）" }
+        }
+      },
+      "ratelimit": {
+        "type": "object",
+        "description": "模型维度限流（Redis 原子令牌桶，fail-open）",
+        "fields": {
+          "rpm": {
+            "type": "object",
+            "optional": true,
+            "fields": {
+              "rate": { "type": "number" },
+              "burst": { "type": "number" },
+              "key_prefix": { "type": "string", "description": "如 rl:llm:{model_code}" }
+            }
+          },
+          "tpm": {
+            "type": "object",
+            "optional": true,
+            "description": "按 token 计的分钟配额。请求前用启发式估算扣减，事后按真实 usage 校正。",
+            "fields": {
+              "rate": { "type": "number" },
+              "burst": { "type": "number" },
+              "key_prefix": { "type": "string" }
+            }
+          }
+        }
+      },
+      "circuit_breaker": {
+        "type": "object",
+        "description": "熔断三态参数（Redis 共享态，键维度 provider 或 model_code:provider）",
+        "fields": {
+          "fail_threshold": { "type": "number", "description": "连续可切换故障达此值 → open" },
+          "cooldown_seconds": { "type": "number", "description": "冷却期；期满转 half_open" },
+          "state_ttl_multiplier": { "type": "number", "description": "状态键 TTL = 冷却 × 该倍数，防孤儿永久熔断" },
+          "probe_interval_seconds": { "type": "number", "description": "半开探测扫描间隔" }
+        }
+      },
+      "pricing": {
+        "type": "object",
+        "optional": true,
+        "description": "价目快照，用于成本归因（权威值在控制面 t_llm_price，此处为下发副本）",
+        "fields": {
+          "input_price_per_1k": { "type": "number" },
+          "output_price_per_1k": { "type": "number" },
+          "currency": { "type": "string" }
+        }
+      },
+      "cache": {
+        "type": "object",
+        "optional": true,
+        "description": "精确匹配缓存（P2，默认关闭）。医疗语义缓存明确不做。",
+        "fields": {
+          "enabled": { "type": "boolean" },
+          "ttl_seconds": { "type": "number" },
+          "scope_by_uid": { "type": "boolean", "description": "缓存 key 含 uid，不跨用户共享（必须为 true）" },
+          "max_temperature": { "type": "number", "description": "仅 temperature 不超过此值时可缓存" },
+          "require_no_tools": { "type": "boolean", "description": "仅无 tools 的调用可缓存（必须为 true）" }
+        }
+      }
+    }
+  },
+  "consumer_rules": [
+    "version 必须是 number，否则整份策略视为无效（与 gateway-policy 同规则）",
+    "消费方必须容忍未知字段与缺失的可选字段",
+    "不得缓存任何 provider 凭证明文——credential_id 仅用于每次调用实时取明文",
+    "请求体除注入 Authorization 与补 stream_options.include_usage 外必须原样透传",
+    "响应字节一旦下发（流式首 chunk 之后）禁止重试与切换候选"
+  ],
+  "notes": [
+    "本契约在 dubhe-llm-proxy 落地时补充两侧断言测试（控制面下发侧 + proxy 消费侧各一）",
+    "字段命名与 gateway-policy 保持同构风格（snake_case），便于 dubhe-llm-proxy 与 policy_cache 复用同一套版本比较逻辑"
+  ]
+}

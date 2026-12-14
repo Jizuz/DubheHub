@@ -6,7 +6,7 @@
 
 ## 0. 工程骨架与基础设施
 
-- [x] 0.1 初始化 `agent-gateway-control`（Java 17 / Spring Boot 3.x / Gradle，包结构按 design §1）
+- [x] 0.1 初始化 `dubhe-agent-gateway`（Java 17 / Spring Boot 3.x / Gradle，包结构按 design §1）
 - [x] 0.2 初始化 `gateway-plugins`（Lua 插件目录 + busted 测试框架 + CI 脚本）
 - [x] 0.3 测试（红）：Flyway 迁移测试——8 张表存在、`t_credential` 含 `secret_cipher/encrypted_data_key/kms_key_id/key_version`、`t_audit_log` 含 `hash_sign/prev_hash/shard_id`（本机 MySQL dubhe_hub 库，独立迁移历史表 + 白名单 DROP 护栏）
 - [x] 0.4 实现（绿）：DDL 迁移脚本（仅向前兼容）

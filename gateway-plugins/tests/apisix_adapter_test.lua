@@ -1,7 +1,8 @@
 -- 11.1（红）APISIX 插件适配层：
 -- 把数据面纯逻辑核心编排为单插件多阶段（access/log），
 -- mock apisix.core 验证端到端行为（mcp-proxy S1/S2/S3/S4 场景）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 -- ── mock apisix.core（先注入再 require 适配层）──
 local function make_core(req_headers, req_body)

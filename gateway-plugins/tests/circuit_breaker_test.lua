@@ -1,6 +1,7 @@
 -- 8.3（红）gov-ratelimit 熔断三态：错误率打开→快速失败降级文案→
 -- 冷却半开→探测成功恢复（traffic-S2）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local breaker = require("src.circuit_breaker")
 
