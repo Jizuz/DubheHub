@@ -2,7 +2,9 @@
 
 > 收口**全部业务流量**的 AI 中台：MCP 工具调用（JWT + Scope 行级权限 + 凭证即焚）、
 > SSE 流式对话（心跳/双通道取消）、业务路由鉴权（身份头注入）与流量治理
-> （多维限流/熔断/重试），配控制面（集市/权限/凭证托管/审计/计量）。
+> （多维限流/熔断/重试），配控制面（集市/权限/凭证托管/审计/计量）；
+> merge 后控制面并承接**大模型网关**（模型治理域 + OpenAI 兼容代理数据面
+> dubhe-llm-proxy，策略下发/凭证托管/用量账本复用同一控制面）。
 >
 > **已接入业务**：YiBot（多 Agent 医疗问诊，Python/LangGraph）· mcp-servers（MCP 工具服务器，Java/SpringAI）·
 > Chatte :5173（问诊前端）· Station :5174（用户中心门户）· user-center :18090（身份域）· HolaRAG :8080（知识库引擎）
@@ -106,6 +108,9 @@ flowchart LR
 | 8 | **adapter 缓存按配置指纹失效** | 改路由配置（切验签方式 / 换 JWKS 地址 / 换共享密钥）后若仍沿用旧 adapter，会表现为「配置已改、行为没变」 | 指纹变化即重建 adapter（重启网关容器即可清缓存） |
 | 9 | **限流计数下沉 Redis** | 多实例共享计数；fail-open 避免 Redis 抖动放大成业务不可用 | Redis 故障时限流退化为不拦 |
 | 10 | **CORS 收敛到网关** | 前端只认网关一个地址（不直连后端）；预检由 `cors` 插件直接应答 | 网关须放行全部前端来源（Chatte :5173 / Station :5174） |
+| 11 | **OpenAI 兼容零改写透传**（llm-proxy `/v1/chat/completions`） | 调用方（LangChain 等）只改 base_url 即接入；治理（模型路由/兜底/限流/计量）全收口在代理侧 | 请求体仅注入 Authorization、响应原样返回——代理不解析语义，做不了内容级改写（敏感检测走旁路告警） |
+| 12 | **model_code 业务语义别名 + 候选链** | 业务按语义（如 ehr-consult）调用而非绑死物理模型；故障时分类 → 重试 → 候选切换 → 熔断兜底 | 模型映射成为治理面资产（价目版本化、成本归因 request_id 幂等），换供应商不动业务代码 |
+| 13 | **模型凭证只在控制面，代理零缓存** | 明文只在调用瞬间经 `/internal/credential/get` 取用（信封解密收敛控制面单点） | 每次调用多一跳内网取凭证；换来代理侧零明文残留 + 审计解密点唯一 |
 
 ---
 
@@ -216,7 +221,13 @@ scope 只收窄、绝不扩大（见 HolaRAG README §2.10 / §7.1.1）。
 | `obs_trace.lua` | traceId 贯穿 + span/counter/audit 埋点（log 阶段批量上报控制面） |
 | `apisix_agent_gateway.lua` | 编排核心：四模式分发 + 审计 + 凭证即焚 + **auth 模式身份头注入（防伪造）** + SSE 用户维度并发 |
 
-## 6. 控制面：五大域 + unify-gateway 增量（SpringBoot 3 / MyBatis / Flyway）
+**数据面有两个**：上表为 APISIX 数据面（Lua 插件链，南北向业务流量）；
+**dubhe-llm-proxy :18090**（Java/WebFlux）是并列的模型调用数据面（东西向，
+不经 APISIX 插件链）——治理能力对齐但实现独立：策略 etcd watch（契约
+`contracts/llm-policy.json`）· 模型维度限流（RPM/TPM，Redis）· 熔断三态 ·
+凭证实时取用（零缓存）· token 用量上报；见 §2 决策 11-13 与 §8 启动第 3 步。
+
+## 6. 控制面：五大域 + unify-gateway 增量 + llm 治理域（SpringBoot 3 / MyBatis / Flyway）
 
 | 域 | 能力 |
 |---|---|
@@ -226,6 +237,7 @@ scope 只收窄、绝不扩大（见 HolaRAG README §2.10 / §7.1.1）。
 | audit | 哈希链防篡改（AuditHasher/ChainVerifier）· 独立存储 · 零敏感明文入库 |
 | flow | 限流/熔断/重试/灰度规则管理 + 推送 |
 | **unify-gateway 增量** | `EtcdConfigStore`（jetcd txn mod_revision 防旧覆新 + watch + 故障只读降级）· `GatewayConfigSyncService`（t_mcp_tool 聚合 → `/apisix/agent_gateway/policy/{mcpId}`，工具注册事件触发）· `AgentTokenController`（HS256/K 签发 + 审计留痕）· `MeteringController`（Token 用量幂等累加接收）· `t_mcp_tool.risk_level` 工具级风险列（1=L1 / 2=L2） |
+| **llm 治理域**（merge 并入，`com.dubhehub.agentgateway.llm.*`，包路径分界域内自治） | 模型注册表 `t_llm_model`（业务别名 model_code）+ 候选链 `t_llm_candidate` · 价目版本化 `t_llm_price` · 用量账本 `t_llm_usage`（request_id 幂等 + 成本归因）· 策略经 `LlmPolicyStore`（`LlmPolicyPublisher` 生产实现）CAS 发布 etcd `/dubhehub/llm_gateway/policy/{modelCode}` · 管理动作审计**进程内直调**汇入同一哈希链（shard=llm-admin）· 内部端点 `/internal/llm/*`（凭证取用 + 用量上报，`InternalAccessFilter` 管控） |
 
 ## 7. 生产缺口补齐记录（G1-G6 全部交付）
 
@@ -283,12 +295,17 @@ REDIS_HOST=host.docker.internal sh register_prod_routes.sh
 ```
 1. MySQL :13306（开发库）+ Redis :6379
 2. DubheHub 数据面 :19080（docker compose）+ 控制面 :18081   ← 本系统
-3. user-center :18090（AS / JWKS 提供方；网关的 jwks_url 指向它）
-4. YiBot :8000 · HolaRAG :8080 · mcp-servers :8090
-5. Chatte :5173 · Station :5174
+3. 模型调用数据面 dubhe-llm-proxy :18090（策略 watch / 凭证取用 / 用量上报
+   均指向控制面 :18081——须在控制面启动后拉起，见 §8 启动第 3 步）
+4. user-center :18090（AS / JWKS 提供方；网关的 jwks_url 指向它）
+5. YiBot :8000 · HolaRAG :8080 · mcp-servers :8090
+6. Chatte :5173 · Station :5174
 ```
 
-> 顺序不可颠倒：网关的 JWKS 依赖 user-center；业务路由依赖 user-center 的令牌签发。
+> 顺序不可颠倒：网关的 JWKS 依赖 user-center；业务路由依赖 user-center 的令牌签发；
+> llm-proxy 的策略/凭证/上报端点依赖控制面（启动前调用会被拒绝或降级）。
+> 注：3 与 4 标注端口相同（18090）——user-center 为外部系统、端口以其部署侧
+> 实际为准（README 为历史沿用描述）；同机部署时需错开。
 
 ### 8.3 验证
 
@@ -312,6 +329,15 @@ curl -s http://127.0.0.1:19180/apisix/admin/routes -H 'X-API-KEY: <key>' | head 
 | 429 | `RATE_LIMITED / CONN_LIMIT` | 限流（含 retry_after）/ SSE 并发超限 |
 | 503 | `CIRCUIT_OPEN` | 熔断打开快速失败 |
 
+**llm-proxy 侧**（模型调用数据面；OpenAI 风格错误体 `{"error":{"message","type"}}`）：
+
+| HTTP | type | 场景 |
+|---|---|---|
+| 400 | `invalid_request_error` | 缺 model（model_code）字段 |
+| 429 | `rate_limit_error` | 模型维度 RPM/TPM 限流（响应带 `Retry-After` 头） |
+| 502 | `upstream_error` | 上游调用失败兜底 |
+| 503 | `upstream_unavailable` | 候选链耗尽（分类/重试/切换/熔断后仍失败） |
+
 ## 10. 接入指引（怎么把服务/前端接进网关）
 
 ### 10.1 三类接入方
@@ -321,6 +347,7 @@ curl -s http://127.0.0.1:19180/apisix/admin/routes -H 'X-API-KEY: <key>' | head 
 | **A 前端** | Chatte :5173 / Station :5174 | 用户 access（RS256，user-center 签发） | 前端只改 `VITE_API_BASE_URL` 指向网关；OIDC 端点由网关直通（`/oauth` `/portal`），无需注册 |
 | **B 后端服务** | YiBot :8000 / mcp-servers :8090 | agent-token（HS256，密钥 K）+ OBO 传递用户 access | ① 工具注册（scope 模板 + owner_param）② 授权 scopes ③ 取 agent-token ④ 带 `X-On-Behalf-Of` 调 MCP 路由 |
 | **C 新增路由** | 新的业务面 / 引擎面 | 按模式选 `auth` / `sse` / `mcp` | 在 `deploy/register_prod_routes.sh` 加一段并注册路由（`PHASE=add` 先加、`switch` 后切） |
+| **D 大模型调用方** | YiBot :8000（LangChain 客户端） | 东西向直调 llm-proxy :18090（OpenAI 兼容，不经 APISIX；计量归属靠 `X-Internal-Token` 校验 `X-User-Id`，无网关令牌体系） | ① 控制面登记模型（model_code + 候选链 + 价目）与 llm 策略 ② 业务侧把 OpenAI `base_url` 指向 :18090、`model` 字段用 model_code——**零代码改造**接入 |
 
 ### 10.2 路由与模式对照
 
