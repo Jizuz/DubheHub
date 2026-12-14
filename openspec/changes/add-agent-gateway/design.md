@@ -19,7 +19,7 @@ DubheHub/（绿地仓库，新增以下工程）
 │       ├── sse-governance.lua      # 心跳/多级超时/断连感知/双通道取消/chunk 校验
 │       ├── mask-json.lua           # JSON 结构化脱敏兜底 + SSE 异步检测
 │       └── obs-trace.lua           # OTel trace + 指标 + 审计埋点上报
-├── agent-gateway-control/      # 控制面（Java 17 + Spring Boot 3.x）
+├── dubhe-agent-gateway/      # 控制面（Java 17 + Spring Boot 3.x）
 │   └── src/main/java/.../
 │       ├── registry/      # Agent 主体 / MCP 集市（元数据校验、能力列表）
 │       ├── vault/         # 信封加密（KMS 适配、data key 内存持有、轮换、重加密、吊销）

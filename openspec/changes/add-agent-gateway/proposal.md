@@ -15,7 +15,7 @@
 5. 审计日志分散，不满足合规溯源要求，缺少独立、防篡改审计链路；
 6. 流量灰度、镜像、熔断降级能力每个 Agent 重复实现，治理规则无法集中管理。
 
-**结论**：引入独立 Agent 网关（APISIX 数据面 + agent-gateway-control 控制面），将**流量治理、安全、权限、审计、配额、凭证托管**下沉网关层，业务 Agent 聚焦 LLM 编排与业务逻辑。网关权限模型采用通用 Scope 声明式模型，不耦合任何行业业务字段。
+**结论**：引入独立 Agent 网关（APISIX 数据面 + dubhe-agent-gateway 控制面），将**流量治理、安全、权限、审计、配额、凭证托管**下沉网关层，业务 Agent 聚焦 LLM 编排与业务逻辑。网关权限模型采用通用 Scope 声明式模型，不耦合任何行业业务字段。
 
 ## 2. 范围（What）
 
@@ -26,7 +26,7 @@
 - SSE 连接治理：心跳、空闲超时、LLM 推理 idle 超时（按 chunk 间隔计时）、客户端断连感知、**双通道取消**（TCP 断连被动 + `POST /agent/v1/chat/cancel` 主动，`X-Request-Id` 定位，Agent 侧取消幂等）；
 - 流量治理：限流、熔断、超时、重试策略（L1 查询允许指数退避、L2 高危写禁止自动重试）、灰度路由。
 
-### 2.2 控制面：agent-gateway-control（SpringBoot，方案 §6.2）
+### 2.2 控制面：dubhe-agent-gateway（SpringBoot，方案 §6.2）
 
 - Agent 主体管理；MCP 集市管理（MCP 服务、工具 Schema、风险等级、`required_scopes`/`owner_param`/`sensitive_fields` 权限与脱敏元数据声明）；
 - 凭证托管（**信封加密**）：KMS 生成数据密钥，凭证密文 + `encrypted_data_key` + `kms_key_id` + `key_version` 入库；双版本平滑轮换与后台重加密；data key 仅控制面进程内存持有（TTL 重取）；`credential/get` 调用瞬间解密，不缓存、不落日志，热路径零 KMS 交互；

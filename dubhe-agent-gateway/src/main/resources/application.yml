@@ -1,6 +1,6 @@
 spring:
   application:
-    name: agent-gateway-control
+    name: dubhe-agent-gateway
   datasource:
     # 开发环境使用本机 MySQL（用户指定库 dubhe_hub，账号仅对该库有权限）
     url: jdbc:mysql://127.0.0.1:3306/dubhe_hub?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
