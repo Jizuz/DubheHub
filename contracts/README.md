@@ -11,7 +11,7 @@ DubheHub 内存在三处「同一份数据、由两个语言栈各自实现」�
 | ---- | ---------------- | -------- | -------- |
 | `agent-token.json` | `AgentTokenIssuer`（Java）→ `jwt_scope_auth.lua`（Lua） | Java / Lua | agent-token 全线验签失败 → 所有 MCP 调用 401 |
 | `policy.json` | `GatewayConfigSyncService`（Java）→ `policy_cache.lua`（Lua） | Java / Lua | 策略**静默失效** → 限流/熔断/Scope 全部退化为默认值（不报错，最难发现） |
-| `llm-policy.json` | 控制面 `llm` 域（Java）→ `dubhe-llm-proxy`（Java/Python） | Java / Java\|Python | 模型路由/容灾/限流策略失效 |
+| `llm-policy.json` | 统一控制面 `llm` 域（Java）→ `dubhe-llm-proxy`（Java） | Java / Java | 模型路由/容灾/限流策略失效 |
 
 契约一旦破裂，**不会编译失败、不会启动失败**，只会在运行时静默降级。
 因此本目录的作用是：**把契约从「靠 review 保证」升级为「靠测试保证」**。
@@ -31,7 +31,7 @@ DubheHub 内存在三处「同一份数据、由两个语言栈各自实现」�
 | ---- | -------- |
 | `agent-token.json` | `dubhe-agent-gateway/src/test/.../authz/AgentTokenContractTest.java`（签发侧）<br>`gateway-plugins/tests/agent_token_contract_test.lua`（验签侧） |
 | `policy.json` | `dubhe-agent-gateway/src/test/.../authz/PolicyContractTest.java`（下发侧）<br>`gateway-plugins/tests/policy_contract_test.lua`（消费侧） |
-| `llm-policy.json` | 随 dubhe-llm-proxy 落地时补充（控制面下发侧 + proxy 消费侧各一） |
+| `llm-policy.json` | `dubhe-agent-gateway` `llm/policy/LlmPolicyContractTest`（下发侧）<br>`dubhe-llm-proxy` `policy/LlmPolicyContractTest`（消费侧） |
 
 ## 与未来拆仓的关系
 

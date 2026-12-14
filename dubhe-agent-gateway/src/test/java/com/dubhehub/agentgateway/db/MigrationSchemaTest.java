@@ -37,7 +37,12 @@ class MigrationSchemaTest {
             // V3：agent-token 签发的 scope 白名单。
             // 必须进白名单——漏掉它会导致 DROP 后 schema 非空而迁移被拒，
             // 整库表不再重建，后续所有依赖库的用例都会报「表不存在」
-            "t_agent_scope_grant", HISTORY_TABLE);
+            "t_agent_scope_grant",
+            // V4（merge-dubhe-llm）：LLM 治理域 4 表 + 原 dubhe-llm 的孤儿迁移
+            // 历史表 llm_flyway_history（同 V3 教训：漏登记 → DROP 后 schema
+            // 非空 → 迁移被拒 → 整库表不再重建）
+            "t_llm_model", "t_llm_candidate", "t_llm_price", "t_llm_usage",
+            "llm_flyway_history", HISTORY_TABLE);
 
     private static final String URL = prop("agentGw.db.url", "AGENT_GW_TEST_DB_URL",
             "jdbc:mysql://127.0.0.1:3306/dubhe_hub"
@@ -134,6 +139,17 @@ class MigrationSchemaTest {
         assertTrue(tables.contains("t_metering_report"), "缺少 t_metering_report，现有表: " + tables);
         assertTrue(columnNames("t_mcp_tool").contains("risk_level"),
                 "t_mcp_tool 缺少工具级 risk_level（L2 判定依据）");
+    }
+
+    @Test
+    void v4LlmDomainTablesExistAfterMigration() throws Exception {
+        // merge-dubhe-llm V4：LLM 治理域并入统一控制面（幂等建表，原样自
+        // dubhe-llm V1 迁入；已运行过 dubhe-llm 的库重放零破坏）
+        Set<String> tables = tableNames();
+        assertTrue(tables.contains("t_llm_model"), "缺少 t_llm_model，现有表: " + tables);
+        assertTrue(tables.contains("t_llm_candidate"), "缺少 t_llm_candidate，现有表: " + tables);
+        assertTrue(tables.contains("t_llm_price"), "缺少 t_llm_price，现有表: " + tables);
+        assertTrue(tables.contains("t_llm_usage"), "缺少 t_llm_usage，现有表: " + tables);
     }
 
     @Test

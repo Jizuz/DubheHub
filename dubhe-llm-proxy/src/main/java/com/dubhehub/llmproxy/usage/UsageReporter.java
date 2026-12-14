@@ -11,7 +11,7 @@ import reactor.core.publisher.Mono;
 import java.time.Duration;
 
 /**
- * 用量上报：把 token 与成本元数据上报到 dubhe-llm 的用量账本。
+ * 用量上报：把 token 与成本元数据上报到统一控制面（dubhe-agent-gateway）的 llm 用量账本。
  *
  * <p><b>只上报元数据</b>（方案 D12）：model_code / provider / token 数 /
  * 耗时 / 状态 / 尝试次数 / 错误分类——<b>不含 prompt 与响应正文</b>
@@ -19,6 +19,11 @@ import java.time.Duration;
  *
  * <p><b>上报失败不阻断主流程</b>：模型调用已成功，不能因为计量上报失败
  * 而让用户拿到错误（与既有「计量失败不影响主流程」语义一致）。
+ *
+ * <p><b>内部令牌同源约定</b>：部署时 {@code llm-proxy.usage.internal-token}
+ * 与 {@code llm-proxy.control-plane.internal-token} 须同源配置为统一控制面的
+ * {@code internal.access.token}——合并后两者指向同一进程的同一校验；
+ * 保持两个独立配置位，因凭证取用与用量上报的超时预算不同。
  */
 @Component
 public class UsageReporter {
@@ -31,7 +36,7 @@ public class UsageReporter {
 
     public UsageReporter(
             WebClient.Builder builder,
-            @Value("${llm-proxy.usage.base-url:http://127.0.0.1:18082}") String baseUrl,
+            @Value("${llm-proxy.usage.base-url:http://127.0.0.1:18081}") String baseUrl,
             @Value("${llm-proxy.usage.internal-token:}") String internalToken,
             @Value("${llm-proxy.usage.timeout-seconds:3}") long timeoutSeconds) {
         this.webClient = builder.baseUrl(baseUrl).build();
@@ -66,7 +71,7 @@ public class UsageReporter {
                 .subscribe();
     }
 
-    /** 上报载荷（与 dubhe-llm 的 LlmUsageController 契约一致）。 */
+    /** 上报载荷（与统一控制面 llm 域的 LlmUsageController 契约一致）。 */
     public record UsagePayload(
             String requestId,
             String uid,

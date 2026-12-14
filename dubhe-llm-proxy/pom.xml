@@ -35,6 +35,13 @@
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-data-redis-reactive</artifactId>
     </dependency>
+    <!-- Lettuce 连接池实现：application.yml 的 lettuce.pool.enabled=true 依赖此件
+         （缺失时 Spring 上下文装配抛 NoClassDefFoundError: commons/pool2）；
+         版本由 Boot parent 统一管理 -->
+    <dependency>
+      <groupId>org.apache.commons</groupId>
+      <artifactId>commons-pool2</artifactId>
+    </dependency>
     <dependency>
       <groupId>io.etcd</groupId>
       <artifactId>jetcd-core</artifactId>

@@ -37,9 +37,12 @@ llm-proxy:
     # 凭证取用超时（秒）——凭证是热路径依赖，超时须短
     credential-timeout-seconds: 3
 
-  # 上报目标：dubhe-llm 的用量账本
+  # 上报目标：统一控制面（dubhe-agent-gateway）的 llm 用量账本
   usage:
-    base-url: http://127.0.0.1:18082
+    base-url: http://127.0.0.1:18081
+    # 部署同源约定：与 control-plane.internal-token 一样取统一控制面的
+    # internal.access.token（合并后两者指向同一进程的同一校验；
+    # 保持独立配置位，因凭证取用与用量上报的超时预算不同）
     internal-token: ""
     # 上报失败不阻断主流程（与计量语义一致）
     timeout-seconds: 3
