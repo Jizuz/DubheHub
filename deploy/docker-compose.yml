@@ -28,6 +28,11 @@ services:
       - ETCD_ADVERTISE_CLIENT_URLS=http://etcd:2379
       - ETCD_LISTEN_CLIENT_URLS=http://0.0.0.0:2379
       - ETCD_ENABLE_V2=true
+      # 自动压缩历史：dubhe-llm-proxy 的前缀 watch 需要从「当前 revision」开始监听，
+      # 而 watch 回放历史事件有 gRPC 单消息上限（实测 24MB → RESOURCE_EXHAUSTED）。
+      # 历史不压缩会无限增长，故必须开启自动压缩（生产 etcd 通常亦默认开启）。
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_AUTO_COMPACTION_MODE=revision
     # unify-gateway（D1）：宿主控制面（bootRun）经此端口访问 etcd 配置下发
     ports:
       - "12379:2379"

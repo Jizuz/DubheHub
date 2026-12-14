@@ -9,7 +9,7 @@
 set -u
 BASE="http://127.0.0.1:19080"
 SECRET="e2e-integration-secret"
-PLUGINS=../gateway-plugins
+PLUGINS="${PLUGINS:-../gateway-plugins}"   # 可由环境变量覆盖（拆仓后指向独立仓路径）
 PASS=0; FAIL=0
 
 sign() { # sign <json-claims>

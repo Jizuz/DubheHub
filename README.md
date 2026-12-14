@@ -11,7 +11,7 @@
 |---|---|
 | 架构 | APISIX 数据面（Lua 插件链）+ SpringBoot 控制面（etcd 配置下发） |
 | 流量模式 | `mcp` / `sse` / `sse_cancel` / `auth` 四模式单插件 |
-| 测试基线 | 数据面 **132/132**（Lua 纯逻辑核心，本地可直接跑）· 控制面 **112/112**（JUnit5，**需 etcd 环境**——`deploy/docker-compose.yml` 起 etcd 后方可跑；`ConfigPushTest` 与并行用例共享同一 etcd 配置键，**全量并行**下偶发版本号竞态，单跑全绿） |
+| 测试基线 | 数据面 **149/149**（Lua 纯逻辑核心，本地可直接跑）· 控制面 dubhe-agent-gateway **123/123**（JUnit5，**需 etcd 环境**——`deploy/docker-compose.yml` 起 etcd 后方可跑；`ConfigPushTest` 与并行用例共享同一 etcd 配置键，**全量并行**下偶发版本号竞态，单跑全绿——该 flaky 为**改动前既有**，与契约测试无关）· 控制面 dubhe-llm **21/21**（纯逻辑，**不依赖 etcd/MySQL**）· 数据面 dubhe-llm-proxy **69/69**（纯逻辑 53 + Redis/etcd 集成 16；集成测试需 `LLM_PROXY_TEST_REDIS_PASSWORD` 与本机 etcd，缺失时**跳过而非假通过**） |
 | 生产路由 | `register_prod_routes.sh` 路由组（R20-R30，含用户中心 R27-R30），零 mock |
 
 ---
@@ -35,11 +35,23 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
  ▲
  └── Nacos 服务注册 ──▶ 网关 Nacos discovery（多实例分流/健康检查/故障摘除）
 
-控制面 agent-gateway-control :18081（内网：IP 白名单 + X-Internal-Token）
+控制面 dubhe-agent-gateway :18081（内网：IP 白名单 + X-Internal-Token）
  ├ 工具集市注册 → GatewayConfigSync → etcd(/apisix/agent_gateway/policy/{mcpId})
  ├ agent-token 签发（HS256/K）· 凭证信封托管（KMS data key 即焚解密）
  ├ L2 高危写在线裁决（fail-safe）· 审计哈希链 · Token 计量接收
  └ MySQL(Flyway) · etcd · Redis（限流共享计数）
+
+控制面 dubhe-llm :18082（LLM 治理域；与 dubhe-agent-gateway 同库不同表）
+ ├ 模型注册表 + 候选链（治理维度=业务语义别名 model_code，非厂商模型名）
+ ├ 价目（版本化）· 用量账本（成本归因，request_id 幂等）
+ ├ llm 策略下发 → etcd(/dubhehub/llm_gateway/policy/{modelCode})
+ └ 凭证不自行解密（由数据面实时向 dubhe-agent-gateway 取明文）· 审计汇入同一条哈希链
+
+数据面 dubhe-llm-proxy :18090（模型调用；OpenAI 兼容代理，东西向）
+ ├ POST /v1/chat/completions —— 请求体原样透传，响应原样返回
+ ├ 路由(model_code→候选链) · 故障兜底(分类/重试/切换) · 熔断三态
+ ├ 模型维度限流(RPM/TPM) · 凭证实时取用(不缓存) · token 计量上报
+ └ 策略来源：etcd watch(契约 contracts/llm-policy.json)
 ```
 
 **核心设计**：控制面/数据面分离——管控变更只写 etcd 热加载（流量零重启）；
@@ -200,12 +212,24 @@ cd deploy && docker compose up -d
 # 2) 控制面（MySQL dubhe_hub + Flyway 自动迁移；密钥经环境变量注入）
 AGENT_GW_JWT_SECRET=<K> AGENT_GW_INTERNAL_TOKEN=<强随机> \
 AGENT_GW_ETCD_ENABLED=true AGENT_GW_ETCD_ENDPOINTS=http://127.0.0.1:2379 \
-../mvnw spring-boot:run -pl agent-gateway-control
+../mvnw spring-boot:run -pl dubhe-agent-gateway
 
-# 3) 一次性注册（6 工具元数据 + 凭证托管 + agent-token 签发，见 YiBot 仓库
+# 3) LLM 治理控制面 dubhe-llm（同库不同表；Flyway 历史表独立 llm_flyway_history）
+#    DUBHE_LLM_ETCD_ENABLED=true DUBHE_LLM_ETCD_ENDPOINTS=http://127.0.0.1:2379 \
+../mvnw spring-boot:run -pl dubhe-llm
+
+# 4) 模型调用数据面 dubhe-llm-proxy（WebFlux；依赖 dubhe-llm 策略与 dubhe-agent-gateway 凭证）
+#    后端选择：llm-proxy.store.backend=redis（生产：Redis 共享态 + etcd 策略）
+#              | memory（开发/测试：内存实现，不依赖任何外部服务）
+LLM_PROXY_STORE_BACKEND=redis \
+LLM_PROXY_CONTROL_PLANE=http://127.0.0.1:18081 \
+LLM_PROXY_USAGE_BASE=http://127.0.0.1:18082 \
+../mvnw spring-boot:run -pl dubhe-llm-proxy
+
+# 5) 一次性注册（6 工具元数据 + 凭证托管 + agent-token 签发，见 YiBot 仓库
 #    openspec/changes/unify-gateway/tasks.md §8 注册动作）
 
-# 4) 生产路由（五组，零 mock；密钥 K 与控制面同源）
+# 6) 生产路由（五组，零 mock；密钥 K 与控制面同源）
 CP_URL=http://host.docker.internal:18081 INTERNAL_TOKEN=... JWT_SECRET=... \
 REDIS_HOST=host.docker.internal sh register_prod_routes.sh
 ```
@@ -238,7 +262,9 @@ curl -s http://127.0.0.1:19080/.well-known/openid-configuration | head -c 120  #
 curl -s http://127.0.0.1:19180/apisix/admin/routes -H 'X-API-KEY: <key>' | head -c 200  # 路由已注册
 ```
 
-**测试**：`cd gateway-plugins && lua tests/run.lua`（132/132）· `agent-gateway-control/./mvnw test`（112/112，**需 etcd**；`ConfigPushTest` 与并行用例共享 etcd 配置键，**全量并行**下偶发版本号竞态，单跑全绿）。
+**测试**：`cd gateway-plugins && lua tests/run.lua`（149/149）· `dubhe-agent-gateway/./mvnw test`（123/123，**需 etcd**；`ConfigPushTest` 与并行用例共享 etcd 配置键，**全量并行**下偶发版本号竞态，单跑全绿）· `dubhe-llm/./mvnw test`（21/21，**不依赖 etcd/MySQL**）· `dubhe-llm-proxy/./mvnw test`（69/69；纯逻辑部分无外部依赖，Redis/etcd 集成部分需 `LLM_PROXY_TEST_REDIS_PASSWORD=...` 与本机 etcd）。
+
+**跨应用契约**：`contracts/` 存放跨进程/跨语言的数据契约（agent-token / gateway-policy / llm-policy），两侧各有断言测试——把契约从「靠 review 保证」升级为「靠测试保证」。详见 `contracts/README.md`。
 时钟/RNG/HTTP/Redis 客户端一律注入，不依赖真实时间与网络。
 
 ## 9. 标准化错误码

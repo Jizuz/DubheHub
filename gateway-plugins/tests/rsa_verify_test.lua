@@ -3,7 +3,8 @@
 -- 覆盖：base64url 编解码、JWK→PEM（DER 编码）、JWT 切分、kid 命中。
 -- 签名验签本身依赖 OpenResty 的 resty.openssl（仅 APISIX 环境具备），
 -- 由端到端验收脚本（deploy/e2e_gateway_usercenter.sh）覆盖。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local rsa = require("src.rsa_verify")
 

@@ -2,7 +2,8 @@
 -- 用户令牌由用户中心以 RS256 签发——验签交给 APISIX 内置 jwt-auth（不重复实现密码学），
 -- 本插件只消费**已验签载荷**（ctx var jwt_payload）并取 sub / exp / scopes；
 -- 服务/Agent 路由维持 HS256 + 密钥 K（两个签发权威不合并、两套算法不混用）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local AG = require("src.apisix_agent_gateway")
 

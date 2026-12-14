@@ -1,6 +1,7 @@
 -- unify-gateway（红）auth 模式：业务路由鉴权透传——
 -- JWT 鉴权 → 用户维度限流 → 剥离并注入身份头（外部伪造被覆盖）→ 透传（无报文/scope/凭证语义）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local AG = require("src.apisix_agent_gateway")
 

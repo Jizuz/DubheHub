@@ -1,7 +1,8 @@
 -- unify-gateway（G5 红）：gov_ratelimit Redis 后端——
 -- 与 memory 后端语义等价（突发/按速率恢复/维度隔离/retry_after）、
 -- Redis 故障 fail-open 放行（限流为保护性能力，不阻断主链路）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local redis_backend = require("src.gov_ratelimit_redis")
 local memory_backend = require("src.gov_ratelimit")

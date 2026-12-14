@@ -1,6 +1,7 @@
 -- 7.1（红）scope-authz 核心：期望 scope 构造（owner_param 替换）、
 -- 三段匹配、声明式通配（authz-S1）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local sa = require("src.scope_authz")
 

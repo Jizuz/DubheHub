@@ -1,6 +1,7 @@
 -- 9.5（红）SSE 透传不改写 + 异步敏感检测旁路（masking-S2）：
 -- 流内容逐字节一致；滑动窗口拼接检测命中写审计告警、不阻断。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local detector = require("src.async_mask_detector")
 

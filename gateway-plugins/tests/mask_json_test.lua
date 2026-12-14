@@ -1,6 +1,7 @@
 -- 9.3（红）mask-json：JSON 兜底脱敏命中 sensitive_fields（masking-S1）、
 -- 角色白名单保留明文并审计（masking-S3）、嵌套递归与多字段。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local mask = require("src.mask_json")
 

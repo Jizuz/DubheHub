@@ -6,7 +6,8 @@
 -- - /user/login、/user/token/refresh 路由已下线；
 -- - /user/* （含 /user/quota）上游不变 → YiBot；
 -- - 用户路由改用 jwt-auth（RS256 + JWKS），服务/Agent 路由仍用 jwt_secret（HS256 + 密钥 K）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local SCRIPT = "../deploy/register_prod_routes.sh"
 

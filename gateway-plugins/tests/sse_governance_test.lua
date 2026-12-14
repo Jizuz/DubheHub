@@ -1,6 +1,7 @@
 -- 10.1（红）sse-governance 心跳与多级超时：
 -- 心跳注释帧下发（sse-S5）、idle 判死不误杀慢首 token（sse-S6）、总超时。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local sg = require("src.sse_governance")
 

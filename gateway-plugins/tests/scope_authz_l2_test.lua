@@ -1,6 +1,7 @@
 -- 7.5（红）scope-authz L2 在线裁决：调用 /internal/authz/check 报文契约
 -- （authz-S4）、裁决拒绝（S5 变体）、超时/异常 fail-safe 拒绝。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local sa = require("src.scope_authz")
 local json = require("src.json")

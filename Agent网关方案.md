@@ -2,7 +2,7 @@
 文档名称：Agent网关设计方案
 文档版本：V1.1（修订：通用 Scope 权限模型、信封加密凭证托管、SSE 直连拓扑与取消协议、分层脱敏）
 适用业务：通用 AI 中台 Agent 网关，面向LLM对话、MCP工具调用；首期接入医疗问诊中台作为参考场景
-架构选型：APISIX（数据面网关） + agent-gateway-control（独立控制面 SpringBoot）
+架构选型：APISIX（数据面网关） + dubhe-agent-gateway（独立控制面 SpringBoot）
 定位：统一收口用户对话流量、Agent接入、MCP工具调用；承载流量治理、安全、权限、审计、配额计量能力；权限模型采用通用 Scope 声明式模型，不耦合任何行业业务字段；Agent运行时支持 SpringAI(Java)、Python LangGraph 多语言混合接入
 编写目的：用于方案评审、开发落地、运维验收、合规自查
 
@@ -45,9 +45,9 @@
 ## 2 术语与缩写
 | 术语 | 说明 |
 | ---- | ---- |
-| Agent网关 | 整体系统，分为APISIX数据面 + agent-gateway-control控制面 |
+| Agent网关 | 整体系统，分为APISIX数据面 + dubhe-agent-gateway控制面 |
 | 数据面 | APISIX集群，负责流量转发、插件校验、实时治理，低延迟 |
-| 控制面 | agent-gateway-control，配置管理、权限、凭证、配额、审计、配置推送 |
+| 控制面 | dubhe-agent-gateway，配置管理、权限、凭证、配额、审计、配置推送 |
 | MCP | Model Context Protocol，JSON-RPC 2.0协议，Agent调用外部工具 |
 | SSE | Server-Sent Events，流式对话输出，兼容OpenAI chat completions接口 |
 | OTel | OpenTelemetry，全链路追踪、指标采集 |
@@ -98,7 +98,7 @@
 │   ├─ /agent/v1/chat/completions 对话 SSE 流量（客户端直连，携带会话 Token 与 X-Request-Id）→ 业务 Agent 集群（SpringAI / Python LangGraph）
 │   └─ /agent/v1/mcp MCP 工具调用流量 → MCP Server 集群（数据查询、知识库检索、业务校验等）
 ↓ 内网 HTTP 查询（L2 高危在线权限裁决、凭证信封解密）
-【agent-gateway-control 控制面（SpringBoot）】
+【dubhe-agent-gateway 控制面（SpringBoot）】
 ├─ Agent 主体管理
 ├─ MCP 集市管理（MCP 服务、工具 Schema、风险等级、权限/脱敏元数据声明）
 ├─ 凭证托管（信封加密：KMS 数据密钥、密文存储、双版本轮换、控制面内存解密）
@@ -129,7 +129,7 @@ etcd（APISIX 动态配置中心）
 
 > 缓存规则：权限策略、MCP元数据本地缓存，TTL可配置；策略变更时控制面主动触发失效；**凭证明文禁止缓存**（信封加密下明文仅在调用瞬间解出）
 
-### 6.2 agent-gateway-control 控制面（内网服务）
+### 6.2 dubhe-agent-gateway 控制面（内网服务）
 不承接外网SSE流量，只对内提供管理接口、APISIX查询接口。
 模块清单：
 1. Agent主体管理：agentId、租户、状态、标签、版本
@@ -453,7 +453,7 @@ RBAC + 数据 scope pattern（谁能调哪个工具、能碰哪些资源），�
 ### 11.1 部署拓扑
 
 - APISIX：K8s 独立 Namespace，多副本无状态，etcd 集群 3 节点
-- agent-gateway-control：独立 Deployment，多副本，独立 MySQL schema；网络策略限制访问源
+- dubhe-agent-gateway：独立 Deployment，多副本，独立 MySQL schema；网络策略限制访问源
 - 存储隔离：审计日志独立存储，和业务日志分开
 - 资源隔离：控制面和 Agent、MCP 服务资源 QoS 隔离，避免雪崩
 
@@ -462,7 +462,7 @@ RBAC + 数据 scope pattern（谁能调哪个工具、能碰哪些资源），�
 基线：峰值并发 SSE 会话 2000，MCP QPS 1500
 
 - APISIX：单副本支撑 3000 QPS，部署 4 副本，预留冗余
-- agent-gateway-control：热路径仅 credential/get（内存信封解密）、L2 高危在线裁决、配额计量上报（读权限判定已下沉网关本地），2 副本足够
+- dubhe-agent-gateway：热路径仅 credential/get（内存信封解密）、L2 高危在线裁决、配额计量上报（读权限判定已下沉网关本地），2 副本足够
 - etcd：3 节点集群，SSD 盘，保证配置变更低延迟
 - Redis：配额计数器、限流，主从集群
 

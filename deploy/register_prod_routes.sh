@@ -11,6 +11,7 @@
 #   CRED_ID         MCP 凭证标识（控制面凭证托管 credId，如 cred-mcp-tools-001）
 #   RAG_ENGINE_HOST/PORT      RAG 引擎（HolaRAG）地址，默认 host.docker.internal:8080
 #   RAG_ENGINE_CRED_ID        RAG 引擎共享凭证标识（控制面凭证托管，如 cred-rag-engine-001）
+#   LLM_PROXY_HOST/PORT      LLM 网关数据面（dubhe-llm-proxy）地址，默认 host.docker.internal:18090
 #   REDIS_HOST/PORT/PASSWORD  限流共享计数 Redis（YiBot 既有 Redis）
 #   CORS_ALLOW_ORIGINS  允许的浏览器来源（默认放行 Chatte:5173 与 Station:5174；生产按实际域名覆盖）
 set -e
@@ -60,6 +61,10 @@ DIRECT_LIMIT='"limit-count": { "count": 60, "time_window": 60, "key": "remote_ad
 # 公钥来自用户中心 JWKS 端点，网关只持公钥；验签实现在 src/rsa_verify.lua。
 JWT_AUTH_PLUGIN=''
 RAG_ENGINE_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"'"$RAG_ENGINE_HOST"'","port":'"$RAG_ENGINE_PORT"',"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
+# LLM 网关数据面（dubhe-llm-proxy）：模型调用入口
+LLM_PROXY_HOST="${LLM_PROXY_HOST:-host.docker.internal}"
+LLM_PROXY_PORT="${LLM_PROXY_PORT:-18090}"
+LLM_PROXY_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"'"$LLM_PROXY_HOST"'","port":'"$LLM_PROXY_PORT"',"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
 MCP_UPSTREAM='{"type":"roundrobin","discovery_type":"nacos","service_name":"mcp-tool-server","discovery_args":{"namespace_name":"public","group_name":"DEFAULT_GROUP"},"checks":{"active":{"type":"http","http_path":"/actuator/health","healthy":{"interval":5,"successes":2},"unhealthy":{"interval":3,"failures":2}},"passive":{"unhealthy":{"http_failures":3,"tcp_failures":3}}},"timeout":{"connect":3,"send":10,"read":10}}'
 REDIS_PART="${REDIS_PASSWORD:+\"password\":\"${REDIS_PASSWORD}\",}"
 
@@ -225,6 +230,8 @@ curl -s -X PUT "$ADMIN/routes/26" -H "X-API-KEY: $KEY" -H 'Content-Type: applica
     "proxy-rewrite": { "regex_uri": ["^/rag/api/(.*)$", "/api/$1"] },
     "agent-gateway": {
       "mode": "auth",
+      "jwt_identity_from": "rs256",
+      "jwks_url": "'"$USER_CENTER_JWKS_URL"'",
       "jwt_secret": "'"$JWT_SECRET"'",
       "mcp_id": "mcp-rag-engine",
       "control_plane_url": "'"$CP_URL"'",
@@ -240,4 +247,36 @@ curl -s -X PUT "$ADMIN/routes/26" -H "X-API-KEY: $KEY" -H 'Content-Type: applica
   "upstream": '"$RAG_ENGINE_UPSTREAM"'
 }'
 echo
-echo "== 生产路由注册完成（PHASE=$PHASE；R20-R30）=="
+echo "== R31 模型调用：/llm/v1/chat/completions → dubhe-llm-proxy（auth 模式注入身份头）=="
+# 模型调用收口到 DubheHub 的 LLM 网关（dubhe-llm-proxy）：
+#   1) jwt-auth 验签用户令牌（RS256/JWKS，与 R25/R30 同源）；
+#   2) agent-gateway auth 模式从「已验签载荷」取身份 → 注入 X-User-Id（先剥后注，
+#      业务侧无法伪造计量主体）；
+#   3) proxy-rewrite 去掉 /llm 前缀（dubhe-llm-proxy 的端点是 /v1/chat/completions），
+#      并注入 X-Internal-Token——dubhe-llm-proxy 据此判定 X-User-Id 可信。
+# 注意：模型维度限流/熔断在 dubhe-llm-proxy 侧（按 model_code），此处网关侧只做
+# 用户维度限流——两者维度不同，互不替代。
+curl -s -X PUT "$ADMIN/routes/31" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
+  "uri": "/llm/v1/chat/completions",
+  "plugins": {
+    "proxy-rewrite": {
+      "regex_uri": ["^/llm/v1/(.*)$", "/v1/$1"],
+      "headers": { "X-Internal-Token": ["'"$INTERNAL_TOKEN"'"] }
+    },
+    '"$JWT_AUTH_PLUGIN"'
+    "agent-gateway": {
+      "mode": "auth",
+      "jwt_identity_from": "rs256",
+      "jwks_url": "'"$USER_CENTER_JWKS_URL"'",
+      "mcp_id": "mcp-llm-proxy",
+      "backend": "redis",
+      "redis_host": "'"$REDIS_HOST"'",
+      "redis_port": '"$REDIS_PORT"',
+      '"$REDIS_PART"'
+      "rate": 120, "burst": 40
+    }
+  },
+  "upstream": '"$LLM_PROXY_UPSTREAM"'
+}'
+echo
+echo "== 生产路由注册完成（PHASE=$PHASE；R20-R31）=="

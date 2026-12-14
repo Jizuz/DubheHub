@@ -1,5 +1,6 @@
 -- 8.1（红）gov-ratelimit 限流：多维令牌桶、突发容量、429 标准化错误（traffic-S1）。
-package.path = package.path .. ";./src/?.lua;../src/?.lua"
+-- 路径基准：模块根（gateway-plugins/）。统一单基准后，拆仓时只需改一处。
+package.path = package.path .. ";./src/?.lua"
 
 local ratelimit = require("src.gov_ratelimit")
 

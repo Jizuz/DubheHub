@@ -4,7 +4,7 @@
 # 用法：sh deploy/e2e_11_1.sh
 set -u
 GW=http://127.0.0.1:19080
-PLUGINS=../gateway-plugins
+PLUGINS="${PLUGINS:-../gateway-plugins}"   # 可由环境变量覆盖（拆仓后指向独立仓路径）
 SECRET=e2e-integration-secret
 
 sign() { # sign <json-claims>
