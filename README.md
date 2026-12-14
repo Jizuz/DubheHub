@@ -214,10 +214,13 @@ AGENT_GW_ETCD_ENABLED=true AGENT_GW_ETCD_ENDPOINTS=http://127.0.0.1:2379 \
 # 3) 模型调用数据面 dubhe-llm-proxy（WebFlux；策略 watch / 凭证取用 / 用量上报均指向统一控制面 18081）
 #    后端选择：llm-proxy.store.backend=redis（生产：Redis 共享态 + etcd 策略）
 #              | memory（开发/测试：内存实现，不依赖任何外部服务）
-#    usage.internal-token 与 control-plane.internal-token 部署同源 = 控制面 internal.access.token
+#    两个 token 部署同源 = 控制面 internal token（AGENT_GATEWAY_INTERNAL_TOKEN 同值；
+#    漏注入时用量上报被控制面 401 静默拒绝——上报不阻断主流程，但用量账本会丢数据）
 LLM_PROXY_STORE_BACKEND=redis \
 LLM_PROXY_CONTROL_PLANE=http://127.0.0.1:18081 \
+LLM_PROXY_CONTROL_PLANE_INTERNAL_TOKEN=$AGENT_GATEWAY_INTERNAL_TOKEN \
 LLM_PROXY_USAGE_BASE=http://127.0.0.1:18081 \
+LLM_PROXY_USAGE_INTERNAL_TOKEN=$AGENT_GATEWAY_INTERNAL_TOKEN \
 ../mvnw spring-boot:run -pl dubhe-llm-proxy
 
 # 4) 一次性注册（6 工具元数据 + 凭证托管 + agent-token 签发，见 YiBot 仓库
@@ -338,7 +341,7 @@ curl -X POST http://127.0.0.1:19080/agent/v1/mcp/yibot-tools \
 
 - [ ] 统一控制面部署：新 jar 含 V4 幂等迁移（`llm_flyway_history` 已建过表的环境自动空跑、数据零丢失）
 - [x] 停 :18082 旧 dubhe-llm 进程，确认无流量后回收端口（2026-12-13 实测：无监听/无连接/无 JVM 进程，端口本已空闲）
-- [ ] dubhe-llm-proxy 配置刷新：`usage.base-url` → :18081，token 与控制面 `internal.access.token` 同源
+- [x] dubhe-llm-proxy 配置刷新：`usage.base-url` → :18081，token 与控制面 `internal.access.token` 同源（2026-12-13 验证：默认值 18081 ✓、UsageReporter 上报带 X-Internal-Token ✓、启动模板补 LLM_PROXY_*_INTERNAL_TOKEN 注入行；本机无运行实例，下次启动生效）
 - [ ] 孤儿表处置：`llm_flyway_history` 归档/重命名（历史迁移记录留存，便于审计追溯）
 - [ ] openspec 归档补齐：add-agent-gateway / add-agent-scope-grant / add-business-route-shared-credential 三变更归档，能力规格提升至主 specs（当前主 specs 仅 llm-control-plane 一个能力）
 
