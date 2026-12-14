@@ -11,7 +11,7 @@
 |---|---|
 | 架构 | APISIX 数据面（Lua 插件链）+ SpringBoot 控制面（etcd 配置下发） |
 | 流量模式 | `mcp` / `sse` / `sse_cancel` / `auth` 四模式单插件 |
-| 测试基线 | 数据面 **149/149**（Lua 纯逻辑核心，本地可直接跑）· 控制面 dubhe-agent-gateway **147/147**（JUnit5，含并入的 LLM 治理域用例；`-Ddubhehub.etcd.enabled=false` 内存实现可全量本地跑——`MigrationSchemaTest` 需本机 MySQL；etcd 集成路径需 `deploy/docker-compose.yml` 起 etcd，`ConfigPushTest` 与并行用例共享同一 etcd 配置键，**全量并行**下偶发版本号竞态，单跑全绿——该 flaky 为**改动前既有**，与契约测试无关）· 数据面 dubhe-llm-proxy **69/69**（纯逻辑 53 + Redis/etcd 集成 16；集成测试需 `LLM_PROXY_TEST_REDIS_PASSWORD` 与本机 etcd，缺失时**跳过而非假通过**） |
+| 测试基线 | 数据面 **149/149**（Lua 纯逻辑核心，本地可直接跑）· 控制面 dubhe-agent-gateway **147/147**（JUnit5，含并入的 LLM 治理域用例；`-Ddubhehub.etcd.enabled=false` 内存实现可全量本地跑——`MigrationSchemaTest` 需本机 MySQL；etcd 集成路径需 `deploy/docker-compose.yml` 起 etcd——`ConfigPushTest` 曾因 etcd 键跨 Spring context 残留与 watch 异步握手竞速在全量下偶发失败，**2026-12-13 已修复**（`@BeforeEach` 键隔离 + 探测事件确认就绪 + 存储终态断言，连续两轮全量 147/147 全绿））· 数据面 dubhe-llm-proxy **69/69**（纯逻辑 53 + Redis/etcd 集成 16；集成测试需 `LLM_PROXY_TEST_REDIS_PASSWORD` 与本机 etcd，缺失时**跳过而非假通过**） |
 | 生产路由 | `register_prod_routes.sh` 路由组（R20-R30，含用户中心 R27-R30），零 mock |
 
 ---
@@ -49,6 +49,44 @@ mcp-servers :8090 /gateway/mcp（X-MCP-Token 即焚注入）
  ├ 路由(model_code→候选链) · 故障兜底(分类/重试/切换) · 熔断三态
  ├ 模型维度限流(RPM/TPM) · 凭证实时取用(不缓存) · token 计量上报
  └ 策略来源：etcd watch(契约 contracts/llm-policy.json)
+```
+
+**控制面承接大模型网关**（merge-dubhe-llm-into-agent-gateway 后的组件关系——上图讲流量路径细节，此图讲组件归属与配置下发/内部调用链）：
+
+```mermaid
+flowchart LR
+    subgraph Traffic["流量侧"]
+        FE["Chatte :5173 / Station :5174"]
+        YB["YiBot :8000（LangGraph 多 Agent）"]
+        APISIX["APISIX :19080（唯一流量入口 · agent-gateway 插件链）"]
+        BE["mcp-servers :8090 / user-center 等业务后端"]
+        FE --> APISIX
+        YB -->|"agent-token + OBO 用户委托"| APISIX
+        APISIX --> BE
+    end
+
+    subgraph CP["控制面 dubhe-agent-gateway :18081（统一控制面 · merge 后承接大模型网关）"]
+        direction TB
+        AGENT["agent 域：registry / authz / vault / flow / metering"]
+        LLM["llm 治理域：模型注册表 · 候选链 · 价目 · 用量账本 · 策略下发"]
+        AUD["AuditService 审计哈希链"]
+        LLM -->|"进程内直调 shard=llm-admin"| AUD
+    end
+
+    PROXY["数据面 dubhe-llm-proxy :18090（OpenAI 兼容代理 · 东西向）"]
+    YB -->|"/v1/chat/completions"| PROXY
+
+    ETCD[("etcd")]
+    MYSQL[("MySQL · Flyway V1-V4（V4 起含 LLM 表）")]
+    REDIS[("Redis · 限流共享计数")]
+
+    AGENT -->|"agent 策略 CAS 发布 /apisix/agent_gateway/policy"| ETCD
+    LLM -->|"llm 策略 CAS 发布 /dubhehub/llm_gateway/policy"| ETCD
+    APISIX -.->|"watch agent 策略热加载"| ETCD
+    PROXY -.->|"watch llm 策略（契约 llm-policy.json）"| ETCD
+    PROXY -->|"/internal/credential/get · /internal/llm/usage/report"| CP
+    CP --> MYSQL
+    PROXY -.-> REDIS
 ```
 
 **核心设计**：控制面/数据面分离——管控变更只写 etcd 热加载（流量零重启）；
@@ -259,7 +297,7 @@ curl -s http://127.0.0.1:19080/.well-known/openid-configuration | head -c 120  #
 curl -s http://127.0.0.1:19180/apisix/admin/routes -H 'X-API-KEY: <key>' | head -c 200  # 路由已注册
 ```
 
-**测试**：`cd gateway-plugins && lua tests/run.lua`（149/149）· 仓库根 `./mvnw -pl :dubhe-agent-gateway test`（147/147，含并入的 LLM 治理域用例；`-Ddubhehub.etcd.enabled=false` 内存实现可全量本地跑——`MigrationSchemaTest` 需本机 MySQL；etcd 路径需 `deploy/docker-compose.yml` 起 etcd，`ConfigPushTest` 并行竞态 flaky 为改动前既有）· 仓库根 `./mvnw -pl :dubhe-llm-proxy test`（69/69；纯逻辑部分无外部依赖，Redis/etcd 集成部分需 `LLM_PROXY_TEST_REDIS_PASSWORD=...` 与本机 etcd）。
+**测试**：`cd gateway-plugins && lua tests/run.lua`（149/149）· 仓库根 `./mvnw -pl :dubhe-agent-gateway test`（147/147，含并入的 LLM 治理域用例；`-Ddubhehub.etcd.enabled=false` 内存实现可全量本地跑——`MigrationSchemaTest` 需本机 MySQL；etcd 路径需 `deploy/docker-compose.yml` 起 etcd——`ConfigPushTest` 竞速问题 **2026-12-13 已修复**（见测试基线表注））· 仓库根 `./mvnw -pl :dubhe-llm-proxy test`（69/69；纯逻辑部分无外部依赖，Redis/etcd 集成部分需 `LLM_PROXY_TEST_REDIS_PASSWORD=...` 与本机 etcd）。
 
 **跨应用契约**：`contracts/` 存放跨进程/跨语言的数据契约（agent-token / gateway-policy / llm-policy），两侧各有断言测试——把契约从「靠 review 保证」升级为「靠测试保证」。详见 `contracts/README.md`。
 时钟/RNG/HTTP/Redis 客户端一律注入，不依赖真实时间与网络。
