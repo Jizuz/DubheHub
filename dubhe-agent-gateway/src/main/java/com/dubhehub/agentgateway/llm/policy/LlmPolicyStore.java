@@ -28,14 +28,14 @@ import java.nio.charset.StandardCharsets;
  */
 @Component
 @ConditionalOnProperty(name = "dubhehub.etcd.enabled", havingValue = "true")
-public class LlmPolicyStore implements AutoCloseable {
+public class LlmPolicyStore implements AutoCloseable, LlmPolicyPublisher {
 
     private static final Logger log = LoggerFactory.getLogger(LlmPolicyStore.class);
 
     private final Client client;
 
     public LlmPolicyStore(
-            @Value("${dubhehub.etcd.endpoints:http://127.0.0.1:2379}") String endpoints) {
+            @Value("${dubhehub.etcd.endpoints:http://127.0.0.1:12379}") String endpoints) {
         this.client = Client.builder().endpoints(endpoints.split(",")).build();
         log.info("LlmPolicyStore init: endpoints={}", endpoints);
     }
@@ -45,7 +45,8 @@ public class LlmPolicyStore implements AutoCloseable {
      *
      * @return 是否接受写入
      */
-    public boolean putIfNewer(String key, String payload, long version) {
+    @Override
+    public boolean publish(String key, String payload, long version) {
         try {
             var resp = client.getKVClient().get(bytes(key)).join();
             if (resp.getCount() > 0) {

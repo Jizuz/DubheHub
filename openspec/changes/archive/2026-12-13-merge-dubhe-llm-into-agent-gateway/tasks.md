@@ -78,5 +78,5 @@
 - [x] 停 dubhe-llm（:18082 下线）（实测端口空闲，无需停）
 - [x] dubhe-llm-proxy 配置刷新（usage.base-url → 18081；usage.internal-token 与
   internal.access.token 同源）
-- [ ] 孤儿表处置（可选）：`DROP TABLE IF EXISTS llm_flyway_history;`
+- [x] 孤儿表处置（可选）：`DROP TABLE IF EXISTS llm_flyway_history;`（实际按 README 上线清单升级为留存审计：`RENAME` 归档；本机库实测无此表——V4 由统一控制面直建，无独立应用残留；测试白名单已登记归档名 `archive_llm_flyway_history`）
 - [x] 测试回归完成

@@ -40,9 +40,12 @@ class MigrationSchemaTest {
             "t_agent_scope_grant",
             // V4（merge-dubhe-llm）：LLM 治理域 4 表 + 原 dubhe-llm 的孤儿迁移
             // 历史表 llm_flyway_history（同 V3 教训：漏登记 → DROP 后 schema
-            // 非空 → 迁移被拒 → 整库表不再重建）
+            // 非空 → 迁移被拒 → 整库表不再重建）。
+            // 上线处置项（孤儿表归档）：曾跑过 dubhe-llm 独立应用的环境按
+            // 「留存审计」重命名为 archive_llm_flyway_history——两代名字
+            // 都登记，确保处置过的环境跑本测试时 DROP 重建仍能清空 schema
             "t_llm_model", "t_llm_candidate", "t_llm_price", "t_llm_usage",
-            "llm_flyway_history", HISTORY_TABLE);
+            "llm_flyway_history", "archive_llm_flyway_history", HISTORY_TABLE);
 
     private static final String URL = prop("agentGw.db.url", "AGENT_GW_TEST_DB_URL",
             "jdbc:mysql://127.0.0.1:3306/dubhe_hub"

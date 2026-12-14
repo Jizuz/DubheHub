@@ -13,6 +13,7 @@ import io.etcd.jetcd.op.CmpTarget;
 import io.etcd.jetcd.op.Op;
 import io.etcd.jetcd.options.PutOption;
 import io.etcd.jetcd.watch.WatchEvent;
+import io.etcd.jetcd.watch.WatchResponse;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -82,13 +83,31 @@ public class JetcdKvClient implements EtcdKvClient, AutoCloseable {
 
     @Override
     public void watch(String key, Consumer<ConfigEnvelope> listener) {
-        Watch.Watcher watcher = client.getWatchClient().watch(bytes(key), watchResponse -> {
-            for (WatchEvent event : watchResponse.getEvents()) {
-                if (event.getEventType() == WatchEvent.EventType.PUT) {
-                    listener.accept(parse(event.getKeyValue().getValue()));
-                }
-            }
-        });
+        Watch.Watcher watcher = client.getWatchClient().watch(bytes(key),
+                new Watch.Listener() {
+                    @Override
+                    public void onNext(WatchResponse watchResponse) {
+                        for (WatchEvent event : watchResponse.getEvents()) {
+                            if (event.getEventType() == WatchEvent.EventType.PUT) {
+                                listener.accept(
+                                        parse(event.getKeyValue().getValue()));
+                            }
+                        }
+                    }
+
+                    @Override
+                    public void onError(Throwable throwable) {
+                        // 不吞错：stream 异常必须可见（否则事件静默丢失，
+                        // 网关侧表现为「配置再也收不到更新」却无任何日志）
+                        log.warn("JetcdKvClient watch stream error: key={}",
+                                key, throwable);
+                    }
+
+                    @Override
+                    public void onCompleted() {
+                        log.info("JetcdKvClient watch completed: key={}", key);
+                    }
+                });
         log.info("JetcdKvClient watch registered: {}", key);
     }
 

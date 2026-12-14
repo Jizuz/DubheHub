@@ -208,7 +208,7 @@ cd deploy && docker compose up -d
 
 # 2) 控制面（MySQL dubhe_hub + Flyway 自动迁移；密钥经环境变量注入）
 AGENT_GW_JWT_SECRET=<K> AGENT_GW_INTERNAL_TOKEN=<强随机> \
-AGENT_GW_ETCD_ENABLED=true AGENT_GW_ETCD_ENDPOINTS=http://127.0.0.1:2379 \
+AGENT_GW_ETCD_ENABLED=true AGENT_GW_ETCD_ENDPOINTS=http://127.0.0.1:12379 \
 ../mvnw spring-boot:run -pl dubhe-agent-gateway
 
 # 3) 模型调用数据面 dubhe-llm-proxy（WebFlux；策略 watch / 凭证取用 / 用量上报均指向统一控制面 18081）
@@ -342,7 +342,7 @@ curl -X POST http://127.0.0.1:19080/agent/v1/mcp/yibot-tools \
 - [ ] 统一控制面部署：新 jar 含 V4 幂等迁移（`llm_flyway_history` 已建过表的环境自动空跑、数据零丢失）
 - [x] 停 :18082 旧 dubhe-llm 进程，确认无流量后回收端口（2026-12-13 实测：无监听/无连接/无 JVM 进程，端口本已空闲）
 - [x] dubhe-llm-proxy 配置刷新：`usage.base-url` → :18081，token 与控制面 `internal.access.token` 同源（2026-12-13 验证：默认值 18081 ✓、UsageReporter 上报带 X-Internal-Token ✓、启动模板补 LLM_PROXY_*_INTERNAL_TOKEN 注入行；本机无运行实例，下次启动生效）
-- [ ] 孤儿表处置：`llm_flyway_history` 归档/重命名（历史迁移记录留存，便于审计追溯）
+- [x] 孤儿表处置：`llm_flyway_history` 归档/重命名（历史迁移记录留存，便于审计追溯）——本机库实测无此表（V4 由统一控制面 Flyway 直建，`agent_gw_flyway_history` 4 条记录全绿，无独立应用残留）；处置方式定为 `RENAME TABLE llm_flyway_history TO archive_llm_flyway_history`，`MigrationSchemaTest` 白名单已同步登记归档名，曾跑过独立应用的环境处置后测试仍可清库重建
 - [ ] openspec 归档补齐：add-agent-gateway / add-agent-scope-grant / add-business-route-shared-credential 三变更归档，能力规格提升至主 specs（当前主 specs 仅 llm-control-plane 一个能力）
 
 ### 未来规划（候选变更，按优先级）
