@@ -337,7 +337,7 @@ curl -X POST http://127.0.0.1:19080/agent/v1/mcp/yibot-tools \
 ### 近期待完成（merge 变收尾的生产上线动作）
 
 - [ ] 统一控制面部署：新 jar 含 V4 幂等迁移（`llm_flyway_history` 已建过表的环境自动空跑、数据零丢失）
-- [ ] 停 :18082 旧 dubhe-llm 进程，确认无流量后回收端口
+- [x] 停 :18082 旧 dubhe-llm 进程，确认无流量后回收端口（2026-12-13 实测：无监听/无连接/无 JVM 进程，端口本已空闲）
 - [ ] dubhe-llm-proxy 配置刷新：`usage.base-url` → :18081，token 与控制面 `internal.access.token` 同源
 - [ ] 孤儿表处置：`llm_flyway_history` 归档/重命名（历史迁移记录留存，便于审计追溯）
 - [ ] openspec 归档补齐：add-agent-gateway / add-agent-scope-grant / add-business-route-shared-credential 三变更归档，能力规格提升至主 specs（当前主 specs 仅 llm-control-plane 一个能力）

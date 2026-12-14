@@ -75,7 +75,7 @@
 ## 上线清单
 
 - [ ] 统一控制面部署（V4 幂等迁移，无需停库；真库冒烟：`t_llm_*` 数据完好）
-- [ ] 停 dubhe-llm（:18082 下线）
+- [x] 停 dubhe-llm（:18082 下线）（实测端口空闲，无需停）
 - [ ] dubhe-llm-proxy 配置刷新（usage.base-url → 18081；usage.internal-token 与
   internal.access.token 同源）
 - [ ] 孤儿表处置（可选）：`DROP TABLE IF EXISTS llm_flyway_history;`
