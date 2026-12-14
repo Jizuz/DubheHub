@@ -1,0 +1,62 @@
+{
+  "contract": "gateway-policy",
+  "version": 1,
+  "description": "控制面下发的 MCP 网关策略（Java GatewayConfigSyncService.buildPolicy）与数据面消费（Lua policy_cache）的共享契约。契约破裂时 Lua 侧整份策略被静默丢弃，限流/熔断/Scope 判定退化为默认值——不报错，极难发现。",
+  "producer": "dubhe-agent-gateway:com.dubhehub.agentgateway.authz.GatewayConfigSyncService",
+  "consumer": "gateway-plugins:src.policy_cache",
+  "transport": {
+    "kind": "etcd",
+    "key_prefix": "/apisix/agent_gateway/policy/",
+    "key_suffix": "{mcpId}",
+    "value_format": "json"
+  },
+  "root": {
+    "required": ["version"],
+    "fields": {
+      "version": {
+        "type": "number",
+        "description": "策略版本号，单调递增。消费方据此做「防旧覆新」：仅当新 version 更高才覆盖本地缓存。",
+        "note": "Lua 侧校验 type(policy.version) == 'number'，否则整份策略被 put_if_newer 拒绝（静默失效）。"
+      },
+      "timeouts": {
+        "type": "object",
+        "description": "工具级超时覆盖（当前生产实现为空对象，保留扩展位）"
+      },
+      "tools": {
+        "type": "object",
+        "description": "工具名 -> 工具元数据",
+        "value_schema": {
+          "required": ["level", "required_scopes"],
+          "fields": {
+            "level": {
+              "type": "string",
+              "enum": ["L1", "L2"],
+              "description": "工具风险等级。L2 = 高危写，需在线裁决（/internal/authz/check）；L1 = 本地判定。生产实现：riskLevel == 2 → L2，否则 L1。"
+            },
+            "required_scopes": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "调用该工具所需的 scope 列表（由控制面按逗号分隔拆分并 trim）"
+            },
+            "owner_param": {
+              "type": "string",
+              "optional": true,
+              "description": "资源属主参数名（如 patient_id）。用于构造期望 scope 做行级数据权限校验。仅当控制面侧该值非空时下发——故消费方必须容忍该字段缺失。"
+            }
+          }
+        }
+      }
+    }
+  },
+  "consumer_rules": [
+    "version 必须是 number，否则整份策略视为无效（静默丢弃）",
+    "消费方必须容忍 root 中存在未知字段（向前兼容）",
+    "消费方必须容忍 tools.*.owner_param 缺失",
+    "回源失败且本地值已过期时，按 fail-safe 返回 nil（拒绝），不得继续用过期策略判权",
+    "防旧覆新：仅当 version 严格大于本地缓存版本时才覆盖；版本相同时视为有效并刷新时间窗"
+  ],
+  "versioning": {
+    "semantics": "单调递增整数（生产实现为进程内 epochMs 起点序列）",
+    "breaking_change": "删除或改名字段需同步升级生产方与消费方，并在同一 PR 内完成"
+  }
+}

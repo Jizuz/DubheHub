@@ -1,0 +1,45 @@
+spring:
+  application:
+    name: dubhe-llm-proxy
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      # 密码（生产由环境变量注入；留空则不带 AUTH）
+      password: ${LLM_PROXY_REDIS_PASSWORD:}
+      timeout: 2s
+      lettuce:
+        pool:
+          enabled: true
+          max-active: 16
+          max-idle: 8
+
+server:
+  port: 18090
+
+dubhehub:
+  etcd:
+    # 生产为 true（策略 watch）；开发/测试用内存实现
+    enabled: false
+    endpoints: http://127.0.0.1:12379
+
+llm-proxy:
+  # llm 策略的 etcd 键前缀（契约 contracts/llm-policy.json 的 transport.key_prefix）
+  policy-key-prefix: /dubhehub/llm_gateway/policy/
+  # 策略本地缓存 TTL（秒）：etcd watch 丢事件时的最终一致兜底，
+  # 故不宜过长（默认 30s——watch 正常时仍是毫秒级生效）
+  policy-ttl-seconds: 30
+
+  # 控制面（内网）：凭证实时取用 + 用量上报
+  control-plane:
+    base-url: http://127.0.0.1:18081
+    internal-token: ""
+    # 凭证取用超时（秒）——凭证是热路径依赖，超时须短
+    credential-timeout-seconds: 3
+
+  # 上报目标：dubhe-llm 的用量账本
+  usage:
+    base-url: http://127.0.0.1:18082
+    internal-token: ""
+    # 上报失败不阻断主流程（与计量语义一致）
+    timeout-seconds: 3

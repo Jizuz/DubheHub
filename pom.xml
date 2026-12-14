@@ -22,12 +22,16 @@
   <!--
     聚合范围说明：
     - dubhe-agent-gateway : Java 17 + Spring Boot 控制面（Maven 模块）
+    - dubhe-llm           : Java 17 + Spring Boot 控制面·LLM 治理域（Maven 模块）
+    - dubhe-llm-proxy     : Java 17 + Spring Boot WebFlux 数据面·模型调用（Maven 模块）
     - gateway-plugins     : Lua 5.4 插件（测试：cd gateway-plugins && lua tests/run.lua）
     - contracts           : 跨应用契约（JSON 事实源，两侧测试各自断言，不参与构建）
     - deploy / openspec   : 部署脚本与规格文档，不参与构建
   -->
   <modules>
     <module>dubhe-agent-gateway</module>
+    <module>dubhe-llm</module>
+    <module>dubhe-llm-proxy</module>
   </modules>
 
   <properties>

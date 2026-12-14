@@ -1,0 +1,64 @@
+{
+  "contract": "agent-token",
+  "version": 1,
+  "description": "agent-token 签发（Java AgentTokenIssuer）与验签（Lua jwt_scope_auth）的共享契约。两端分别实现，字段必须逐字对齐——契约破裂将导致全部 MCP 调用 401。",
+  "producer": "dubhe-agent-gateway:com.dubhehub.agentgateway.authz.AgentTokenIssuer",
+  "consumer": "gateway-plugins:src.jwt_scope_auth",
+  "encoding": {
+    "jwt_segments": 3,
+    "separator": ".",
+    "base64": "url",
+    "padding": false,
+    "note": "base64url 无填充；签名输入为 header_b64 + '.' + payload_b64"
+  },
+  "algorithm": {
+    "sign": "HS256",
+    "mac": "HmacSHA256",
+    "key_encoding": "utf8",
+    "note": "Java 侧手写 HMAC-SHA256（零第三方 JWT 依赖）；Lua 侧 sha.hmac_sha256"
+  },
+  "header": {
+    "required": ["alg", "typ"],
+    "fields": {
+      "alg": { "type": "string", "const": "HS256" },
+      "typ": { "type": "string", "const": "JWT" }
+    }
+  },
+  "payload": {
+    "required": ["sub", "scopes", "iat", "exp"],
+    "fields": {
+      "sub": {
+        "type": "string",
+        "description": "Agent 标识",
+        "example": "agent-yibot"
+      },
+      "scopes": {
+        "type": "array",
+        "items": { "type": "string" },
+        "description": "授予的 scope 列表。注意：是 JSON 数组而非空格分隔字符串——Lua 侧按 payload.scopes 数组直接消费。",
+        "example": ["kb:*:read", "rights:*:read"]
+      },
+      "iat": {
+        "type": "number",
+        "description": "签发时间（epoch 秒）"
+      },
+      "exp": {
+        "type": "number",
+        "description": "过期时间（epoch 秒）；Lua 侧按此做过期复核"
+      }
+    }
+  },
+  "scope_pattern": {
+    "format": "{domain}:{resource_id}:{action}",
+    "segments": 3,
+    "wildcard_resource_id_allowed": true,
+    "note": "通配仅允许出现在 resource_id 段（domain 与 action 段不得含 '*'）"
+  },
+  "consumer_rules": [
+    "验签算法必须只接受 alg=HS256（其余 alg 一律拒绝）",
+    "header 缺失 alg 或 alg != HS256 时拒绝",
+    "payload 解析失败时拒绝",
+    "exp < 当前时间 - leeway 时拒绝（过期）",
+    "消费方必须容忍 payload 中存在未知字段（向前兼容）"
+  ]
+}

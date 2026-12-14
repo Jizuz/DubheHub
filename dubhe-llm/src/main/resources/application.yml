@@ -1,0 +1,37 @@
+spring:
+  application:
+    name: dubhe-llm
+  datasource:
+    # 与 dubhe-agent-gateway 同库不同表：t_llm_* 与 t_mcp_tool/t_credential 等并存；
+    # Flyway 历史表独立（llm_flyway_history），两个应用互不干扰迁移。
+    url: jdbc:mysql://127.0.0.1:3306/dubhe_hub?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+    username: dubhe_hub
+    password: dubhe
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    table: llm_flyway_history
+    clean-disabled: true
+
+mybatis:
+  configuration:
+    map-underscore-to-camel-case: true
+
+server:
+  port: 18082
+
+dubhehub:
+  etcd:
+    # 生产为 true（策略下发到 etcd 供数据面 watch）；开发/测试用内存实现
+    enabled: false
+    endpoints: http://127.0.0.1:12379
+
+# 审计写入：汇入 dubhe-agent-gateway 的同一条哈希链（不另起审计体系）
+dubhe-llm:
+  audit:
+    # 控制面地址（dubhe-agent-gateway）
+    base-url: http://127.0.0.1:18081
+    # 内部令牌（与 dubhe-agent-gateway 的 internal.access.token 同源）
+    internal-token: ""
+    # 审计分片：本应用的管理动作单独分片，避免与其它写入方争抢同一 seq
+    shard-id: llm-admin
