@@ -5,14 +5,14 @@
 #
 # 前置：控制面已启动（含 MySQL Flyway 迁移）。
 # 用法：
-#   CP_URL=http://127.0.0.1:18081 \
+#   CP_URL=http://127.0.0.1:6090 \
 #   INTERNAL_TOKEN=<AGENT_GW_INTERNAL_TOKEN 同值> \
 #   MCP_GATEWAY_TOKEN=<与 mcp-servers MCP_GATEWAY_TOKEN 同值的强随机> \
 #   sh register_yibot_resources.sh
 #
 # 输出：末尾回显 agent-token —— 填入 YiBot .env 的 DUBHEHUB_AGENT_TOKEN。
 set -e
-CP_URL="${CP_URL:-http://127.0.0.1:18081}"
+CP_URL="${CP_URL:-http://127.0.0.1:6090}"
 INTERNAL_TOKEN="${INTERNAL_TOKEN:?INTERNAL_TOKEN 必填（控制面 internal.access.token 同值）}"
 MCP_GATEWAY_TOKEN="${MCP_GATEWAY_TOKEN:?MCP_GATEWAY_TOKEN 必填（与 mcp-servers 同值）}"
 MCP_ID="mcp-yibot-tools"

@@ -17,9 +17,9 @@ mybatis:
     map-underscore-to-camel-case: true
 
 server:
-  # 契约统一控制面端口 18081（8081 被 rmqbroker 占用故定此口；
-  # YiBot / llm-proxy / compose 侧均按 18081 对接）
-  port: 18081
+  # 契约统一控制面端口 6090
+  # （YiBot / llm-proxy / compose 侧均按 6090 对接）
+  port: 6090
 
 agent-gateway:
   internal-token: ""   # /internal/* 双校验内部 token，生产由环境变量注入

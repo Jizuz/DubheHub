@@ -56,7 +56,7 @@ cases["协议端点直通到 user-center（/oauth/* /.well-known/* /portal/*）"
     assert(not sec:find("YIBOT_UPSTREAM", 1, true), "不得再指向 YiBot")
 end
 
-cases["CORS 白名单放行 Station 门户来源（5174）并保留 Chatte（5173）"] = function()
+cases["CORS 白名单放行 Station 门户来源（6174）并保留 Chatte（6173）"] = function()
     local pos = script:find("CORS_ALLOW_ORIGINS=", 1, true)
     assert(pos, "须声明 CORS_ALLOW_ORIGINS")
     local line = script:sub(pos):match("^([^\n]*)")
@@ -65,14 +65,14 @@ cases["CORS 白名单放行 Station 门户来源（5174）并保留 Chatte（517
     local d2 = line:find("}", d1, true)
     assert(d2, "CORS_ALLOW_ORIGINS 默认值须以 } 收尾")
     local def = line:sub(d1 + 2, d2 - 1)
-    assert(def:find("http://localhost:5173", 1, true),
-        "须保留 Chatte 前端来源 http://localhost:5173")
-    assert(def:find("http://127.0.0.1:5173", 1, true),
-        "须保留 Chatte 前端来源 http://127.0.0.1:5173")
-    assert(def:find("http://localhost:5174", 1, true),
-        "须放行 Station 门户来源 http://localhost:5174")
-    assert(def:find("http://127.0.0.1:5174", 1, true),
-        "须放行 Station 门户来源 http://127.0.0.1:5174")
+    assert(def:find("http://localhost:6173", 1, true),
+        "须保留 Chatte 前端来源 http://localhost:6173")
+    assert(def:find("http://127.0.0.1:6173", 1, true),
+        "须保留 Chatte 前端来源 http://127.0.0.1:6173")
+    assert(def:find("http://localhost:6174", 1, true),
+        "须放行 Station 门户来源 http://localhost:6174")
+    assert(def:find("http://127.0.0.1:6174", 1, true),
+        "须放行 Station 门户来源 http://127.0.0.1:6174")
 end
 
 cases["旧登录路由已下线（/user/login、/user/token/refresh）"] = function()

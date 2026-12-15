@@ -36,7 +36,7 @@ public class UsageReporter {
 
     public UsageReporter(
             WebClient.Builder builder,
-            @Value("${llm-proxy.usage.base-url:http://127.0.0.1:18081}") String baseUrl,
+            @Value("${llm-proxy.usage.base-url:http://127.0.0.1:6090}") String baseUrl,
             @Value("${llm-proxy.usage.internal-token:}") String internalToken,
             @Value("${llm-proxy.usage.timeout-seconds:3}") long timeoutSeconds) {
         this.webClient = builder.baseUrl(baseUrl).build();

@@ -1,8 +1,8 @@
 #!/bin/sh
 # 组 11.1 端到端集成：注册 mock 上游 + agent-gateway 网关路由
-# 前置：deploy/docker-compose.yml 环境已启动（apisix:19080/19180, etcd）
+# 前置：deploy/docker-compose.yml 环境已启动（apisix:6080/6082, etcd）
 set -e
-ADMIN=http://127.0.0.1:19180/apisix/admin
+ADMIN=http://127.0.0.1:6082/apisix/admin
 KEY=edd1c9f034335f136f87ad84b625c8f1
 
 # ── mock MCP 上游：serverless 回显注入的凭证头 + 请求体 ──
@@ -56,7 +56,7 @@ curl -s -X PUT "$ADMIN/routes/2" -H "X-API-KEY: $KEY" -H 'Content-Type: applicat
   },
   "upstream": {
     "type": "roundrobin",
-    "nodes": [ { "host": "127.0.0.1", "port": 9080, "weight": 1 } ],
+    "nodes": [ { "host": "127.0.0.1", "port": 6180, "weight": 1 } ],
     "timeout": { "connect": 3, "send": 3, "read": 3 }
   }
 }'
@@ -84,7 +84,7 @@ curl -s -X PUT "$ADMIN/routes/3" -H "X-API-KEY: $KEY" -H 'Content-Type: applicat
   },
   "upstream": {
     "type": "roundrobin",
-    "nodes": [ { "host": "127.0.0.1", "port": 9080, "weight": 1 } ],
+    "nodes": [ { "host": "127.0.0.1", "port": 6180, "weight": 1 } ],
     "timeout": { "connect": 1, "send": 1, "read": 1 }
   }
 }'
@@ -160,7 +160,7 @@ curl -s -X PUT "$ADMIN/routes/8" -H "X-API-KEY: $KEY" -H 'Content-Type: applicat
   },
   "upstream": {
     "type": "roundrobin",
-    "nodes": [ { "host": "127.0.0.1", "port": 9080, "weight": 1 } ],
+    "nodes": [ { "host": "127.0.0.1", "port": 6180, "weight": 1 } ],
     "timeout": { "connect": 3, "send": 3, "read": 3 }
   }
 }'
@@ -168,8 +168,8 @@ curl -s -X PUT "$ADMIN/routes/8" -H "X-API-KEY: $KEY" -H 'Content-Type: applicat
 echo
 # ── 11.4 真实控制面路由：L2 裁决/凭证热路径/审计上报接 Java 控制面 ──
 # （id=11：避开既有 1/2/3/4/8/9/10，9 为 slow mock）
-# 控制面地址可经 CP_URL 覆盖（默认宿主 18081，8081 被 rmqbroker 占用）
-CP_URL="${CP_URL:-http://host.docker.internal:18081}"
+# 控制面地址可经 CP_URL 覆盖（默认宿主 6090）
+CP_URL="${CP_URL:-http://host.docker.internal:6090}"
 curl -s -X PUT "$ADMIN/routes/11" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
   "uri": "/agent/v1/mcp/ctrl",
   "plugins": {
@@ -192,7 +192,7 @@ curl -s -X PUT "$ADMIN/routes/11" -H "X-API-KEY: $KEY" -H 'Content-Type: applica
   },
   "upstream": {
     "type": "roundrobin",
-    "nodes": [ { "host": "127.0.0.1", "port": 9080, "weight": 1 } ],
+    "nodes": [ { "host": "127.0.0.1", "port": 6180, "weight": 1 } ],
     "timeout": { "connect": 3, "send": 3, "read": 3 }
   }
 }'
@@ -234,7 +234,7 @@ curl -s -X PUT "$ADMIN/routes/4" -H "X-API-KEY: $KEY" -H 'Content-Type: applicat
   },
   "upstream": {
     "type": "roundrobin",
-    "nodes": [ { "host": "127.0.0.1", "port": 9080, "weight": 1 } ],
+    "nodes": [ { "host": "127.0.0.1", "port": 6180, "weight": 1 } ],
     "timeout": { "connect": 3, "send": 3, "read": 3 }
   }
 }'

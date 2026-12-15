@@ -7,10 +7,10 @@
 #   E5 审计与凭证库零明文（audit-S5 + vault-S1/S3）
 #   E6 内网 token 隔离（vault-S7/S8：无 token → 401）
 #   E7 凭证吊销后不再注入（vault-S6）
-# 前置：APISIX up + register_routes.sh + 控制面 8081（见 e2e 说明）
+# 前置：APISIX up + register_routes.sh + 控制面 6090（见 e2e 说明）
 set -u
-GW="http://127.0.0.1:19080"
-CP="http://127.0.0.1:18081"
+GW="http://127.0.0.1:6080"
+CP="http://127.0.0.1:6090"
 TOK="e2e-internal-token"
 SECRET="e2e-integration-secret"
 PLUGINS="${PLUGINS:-../gateway-plugins}"   # 可由环境变量覆盖（拆仓后指向独立仓路径）

@@ -130,7 +130,7 @@ deployment:
       name: admin
       role: admin
     admin_listen:
-      port: 9180
+      port: 6182
       ip: 0.0.0.0
     allow_admin:
     - 0.0.0.0/0
@@ -247,7 +247,7 @@ apisix:
   enable_resolv_search_opt: true
   disable_sync_configuration_during_start: false
   node_listen:
-  - 9080
+  - 6180
   enable_dev_mode: false
   enable_reuseport: true
   show_upstream_status_in_response_header: false

@@ -15,7 +15,7 @@ spring:
           max-idle: 8
 
 server:
-  port: 18090
+  port: 6091
 
 dubhehub:
   etcd:
@@ -32,14 +32,14 @@ llm-proxy:
 
   # 控制面（内网）：凭证实时取用 + 用量上报
   control-plane:
-    base-url: http://127.0.0.1:18081
+    base-url: http://127.0.0.1:6090
     internal-token: ""
     # 凭证取用超时（秒）——凭证是热路径依赖，超时须短
     credential-timeout-seconds: 3
 
   # 上报目标：统一控制面（dubhe-agent-gateway）的 llm 用量账本
   usage:
-    base-url: http://127.0.0.1:18081
+    base-url: http://127.0.0.1:6090
     # 部署同源约定：与 control-plane.internal-token 一样取统一控制面的
     # internal.access.token（合并后两者指向同一进程的同一校验；
     # 保持独立配置位，因凭证取用与用量上报的超时预算不同）

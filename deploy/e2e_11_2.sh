@@ -7,7 +7,7 @@
 #   S7 并发上限：同 agent 第二条 429 CONN_LIMIT
 # 依赖：docker compose up（apisix + etcd + sse-mock）+ register_routes.sh
 set -u
-BASE="http://127.0.0.1:19080"
+BASE="http://127.0.0.1:6080"
 SECRET="e2e-integration-secret"
 PLUGINS="${PLUGINS:-../gateway-plugins}"   # 可由环境变量覆盖（拆仓后指向独立仓路径）
 PASS=0; FAIL=0

@@ -3,7 +3,7 @@
 # 前置：docker compose up + register_routes.sh 已执行。
 # 用法：sh deploy/e2e_11_1.sh
 set -u
-GW=http://127.0.0.1:19080
+GW=http://127.0.0.1:6080
 PLUGINS="${PLUGINS:-../gateway-plugins}"   # 可由环境变量覆盖（拆仓后指向独立仓路径）
 SECRET=e2e-integration-secret
 

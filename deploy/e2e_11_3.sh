@@ -7,7 +7,7 @@
 #   N5 恢复追平（registry-S4）：etcd 恢复后自动拉新继续服务
 # 前置：docker compose up + register_routes.sh + sse_mock（无关）
 set -u
-GW="http://127.0.0.1:19080"
+GW="http://127.0.0.1:6080"
 SECRET="e2e-integration-secret"
 PLUGINS="${PLUGINS:-../gateway-plugins}"   # 可由环境变量覆盖（拆仓后指向独立仓路径）
 PASS=0; FAIL=0

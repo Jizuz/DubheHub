@@ -36,7 +36,7 @@ public class CredentialClient {
 
     public CredentialClient(
             WebClient.Builder builder,
-            @Value("${llm-proxy.control-plane.base-url:http://127.0.0.1:18081}") String baseUrl,
+            @Value("${llm-proxy.control-plane.base-url:http://127.0.0.1:6090}") String baseUrl,
             @Value("${llm-proxy.control-plane.internal-token:}") String internalToken,
             @Value("${llm-proxy.control-plane.credential-timeout-seconds:3}") long timeoutSeconds) {
         this.webClient = builder.baseUrl(baseUrl).build();

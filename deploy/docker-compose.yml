@@ -2,7 +2,7 @@
 #
 # 用法：
 #   cd deploy && docker compose up -d
-#   网关入口 :19080，Admin API :19180（仅开发/e2e 用，生产须收敛）
+#   网关入口 :6080，Admin API :6082（仅开发/e2e 用，生产须收敛）
 #   Dashboard UI :19000（admin/admin，可选服务，默认随栈启动）
 #   路由注册：sh register_routes.sh（经 Admin API 写入 etcd）
 #
@@ -15,8 +15,8 @@
 # mock MCP 上游 = 同 APISIX 实例的 serverless 路由（/mock/mcp/*）
 #
 # 环境变量（可在 deploy/.env 覆盖，作用于 register_routes.sh）：
-#   CP_URL  Java 控制面地址（默认 http://host.docker.internal:18081，
-#           宿主 bootRun 启动；8081 被 rmqbroker 占用故用 18081）
+#   CP_URL  Java 控制面地址（默认 http://host.docker.internal:6090，
+#           宿主 bootRun 启动）
 
 services:
   etcd:
@@ -56,14 +56,14 @@ services:
       # APISIX 启动会写回 instance_id，需可写挂载（不可 :ro）
       - ./apisix/config.yaml:/usr/local/apisix/conf/config.yaml
     ports:
-      - "19080:9080"  # 网关入口 /agent/v1/*（宿主 19080）
-      - "19180:9180"  # Admin API（register_routes.sh / e2e 用；生产收敛）
+      - "6080:6180"  # 网关入口 /agent/v1/*（宿主 6080）
+      - "6082:6182"  # Admin API（register_routes.sh / e2e 用；生产收敛）
     networks:
       - agent-gw
 
   # APISIX Dashboard：无需独立容器——APISIX 3.13+ 官方镜像已内置新版
   # Dashboard（React UI，随 APISIX 同版本发布，无独立版本号），直接访问：
-  #   http://127.0.0.1:19180/ui/   （与 Admin API 同端口、同鉴权，
+  #   http://127.0.0.1:6082/ui/   （与 Admin API 同端口、同鉴权，
   #   登录填 config.yaml deployment.admin.admin_key 中的 key）
   # 依据官方 NOTICE（github.com/apache/apisix-dashboard/releases/tag/notice）：
   # 独立 dashboard 3.0.1 是旧发布模式最后一版、仅配套 APISIX 3.0；

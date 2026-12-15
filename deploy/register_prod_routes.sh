@@ -1,19 +1,19 @@
 #!/bin/sh
 # unify-gateway 生产路由注册（unify-gateway 任务 11）：
 # 五组路由 = MCP 工具通道（Nacos discovery）+ SSE 对话 + 取消 + 免鉴权登录/续期直通 + 业务 auth 透传。
-# 前置：deploy/docker-compose.yml 环境已启动（apisix:19080/19180, etcd）；
+# 前置：deploy/docker-compose.yml 环境已启动（apisix:6080/6082, etcd）；
 #       控制面已部署且完成一次性注册（6 工具 / 凭证 / agent-token）。
 # 环境变量（默认值为本地联调值，生产必须覆盖）：
-#   CP_URL          控制面地址（默认 http://host.docker.internal:18081）
+#   CP_URL          控制面地址（默认 http://host.docker.internal:6090）
 #   INTERNAL_TOKEN  控制面内部令牌（/internal/* X-Internal-Token）
 #   JWT_SECRET      网关根密钥 K（**仅服务/Agent 令牌**用；用户令牌已改 RS256/JWKS）
 #   USER_CENTER_JWKS_URL  用户中心 JWKS 地址（用户令牌验签公钥来源）
 #   CRED_ID         MCP 凭证标识（控制面凭证托管 credId，如 cred-mcp-tools-001）
-#   RAG_ENGINE_HOST/PORT      RAG 引擎（HolaRAG）地址，默认 host.docker.internal:8080
+#   RAG_ENGINE_HOST/PORT      RAG 引擎（HolaRAG）地址，默认 host.docker.internal:6300
 #   RAG_ENGINE_CRED_ID        RAG 引擎共享凭证标识（控制面凭证托管，如 cred-rag-engine-001）
-#   LLM_PROXY_HOST/PORT      LLM 网关数据面（dubhe-llm-proxy）地址，默认 host.docker.internal:18090
+#   LLM_PROXY_HOST/PORT      LLM 网关数据面（dubhe-llm-proxy）地址，默认 host.docker.internal:6091
 #   REDIS_HOST/PORT/PASSWORD  限流共享计数 Redis（YiBot 既有 Redis）
-#   CORS_ALLOW_ORIGINS  允许的浏览器来源（默认放行 Chatte:5173 与 Station:5174；生产按实际域名覆盖）
+#   CORS_ALLOW_ORIGINS  允许的浏览器来源（默认放行 Chatte:6173 与 Station:6174；生产按实际域名覆盖）
 set -e
 # 切换阶段（design §上线步骤「先加后删」）：
 #   add    —— 只加新路由（/oauth/* /.well-known/* /portal/* /admin/*），旧登录路由保留；
@@ -21,22 +21,22 @@ set -e
 #   all    —— add + switch。
 PHASE="${PHASE:-add}"
 
-ADMIN=http://127.0.0.1:19180/apisix/admin
+ADMIN=http://127.0.0.1:6082/apisix/admin
 KEY=edd1c9f034335f136f87ad84b625c8f1
-CP_URL="${CP_URL:-http://host.docker.internal:18081}"
+CP_URL="${CP_URL:-http://host.docker.internal:6090}"
 INTERNAL_TOKEN="${INTERNAL_TOKEN:?INTERNAL_TOKEN 必须提供}"
 JWT_SECRET="${JWT_SECRET:?JWT_SECRET(根密钥 K) 必须提供}"
 CRED_ID="${CRED_ID:-cred-mcp-tools-001}"
 # RAG 引擎（HolaRAG）管理面：/rag/api/* 直达引擎，不经 YiBot 中转
 # （少一跳 = 少一处身份头丢失的地方；引擎侧鉴权要求共享凭证 + 用户身份头）
 RAG_ENGINE_HOST="${RAG_ENGINE_HOST:-host.docker.internal}"
-RAG_ENGINE_PORT="${RAG_ENGINE_PORT:-8080}"
+RAG_ENGINE_PORT="${RAG_ENGINE_PORT:-6300}"
 RAG_ENGINE_CRED_ID="${RAG_ENGINE_CRED_ID:-cred-rag-engine-001}"
 REDIS_HOST="${REDIS_HOST:-host.docker.internal}"
 REDIS_PORT="${REDIS_PORT:-6379}"
 REDIS_PASSWORD="${REDIS_PASSWORD:-}"
 # unify-gateway：CORS 收敛至网关（YiBot 中间件已删除）——预检 OPTIONS 由 cors 插件直接应答
-CORS_ALLOW_ORIGINS="${CORS_ALLOW_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174}"
+CORS_ALLOW_ORIGINS="${CORS_ALLOW_ORIGINS:-http://localhost:6173,http://127.0.0.1:6173,http://localhost:6174,http://127.0.0.1:6174}"
 # 浏览器路由（SSE/登录直通/业务 auth）统一挂 cors 插件；MCP 路由为服务间调用不挂
 CORS_PLUGIN='"cors": {
       "allow_origins": "'"$CORS_ALLOW_ORIGINS"'",
@@ -45,7 +45,7 @@ CORS_PLUGIN='"cors": {
       "expose_headers": "X-Trace-Id",
       "max_age": 3600
     },'
-YIBOT_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"host.docker.internal","port":8000,"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
+YIBOT_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"host.docker.internal","port":6500,"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
 # 用户中心：Nacos discovery 多实例分流（design D10——用户中心多实例，网关按服务名发现）
 # 默认走 Nacos discovery（多实例分流与摘除）；本地联调（无 Nacos）可用
 # USER_CENTER_UPSTREAM 环境变量覆盖为静态节点。
@@ -53,7 +53,7 @@ if [ -z "${USER_CENTER_UPSTREAM:-}" ]; then
   USER_CENTER_UPSTREAM='{"type":"roundrobin","discovery_type":"nacos","service_name":"dubhe-user-center","discovery_args":{"namespace_name":"public","group_name":"DEFAULT_GROUP"},"checks":{"active":{"type":"http","http_path":"/actuator/health","healthy":{"interval":5,"successes":2},"unhealthy":{"interval":3,"failures":2},"passive":{"http_failures":3,"tcp_failures":3}},"timeout":{"connect":3,"send":60,"read":300}}}'
 fi
 # 用户令牌验签公钥（JWKS）——用户中心签发 RS256，网关只持公钥
-USER_CENTER_JWKS_URL="${USER_CENTER_JWKS_URL:-http://host.docker.internal:18090/.well-known/jwks.json}"
+USER_CENTER_JWKS_URL="${USER_CENTER_JWKS_URL:-http://host.docker.internal:6200/.well-known/jwks.json}"
 # 免鉴权直通路由（用户中心协议端点）：IP 限流
 DIRECT_LIMIT='"limit-count": { "count": 60, "time_window": 60, "key": "remote_addr", "rejected_code": 429 }'
 # 用户令牌验签：RS256 + JWKS（APISIX 内置 jwt-auth 完成验签，agent-gateway 只消费已验签载荷）
@@ -63,7 +63,7 @@ JWT_AUTH_PLUGIN=''
 RAG_ENGINE_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"'"$RAG_ENGINE_HOST"'","port":'"$RAG_ENGINE_PORT"',"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
 # LLM 网关数据面（dubhe-llm-proxy）：模型调用入口
 LLM_PROXY_HOST="${LLM_PROXY_HOST:-host.docker.internal}"
-LLM_PROXY_PORT="${LLM_PROXY_PORT:-18090}"
+LLM_PROXY_PORT="${LLM_PROXY_PORT:-6091}"
 LLM_PROXY_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"'"$LLM_PROXY_HOST"'","port":'"$LLM_PROXY_PORT"',"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
 MCP_UPSTREAM='{"type":"roundrobin","discovery_type":"nacos","service_name":"mcp-tool-server","discovery_args":{"namespace_name":"public","group_name":"DEFAULT_GROUP"},"checks":{"active":{"type":"http","http_path":"/actuator/health","healthy":{"interval":5,"successes":2},"unhealthy":{"interval":3,"failures":2}},"passive":{"unhealthy":{"http_failures":3,"tcp_failures":3}}},"timeout":{"connect":3,"send":10,"read":10}}'
 REDIS_PART="${REDIS_PASSWORD:+\"password\":\"${REDIS_PASSWORD}\",}"
@@ -166,7 +166,7 @@ echo "== R25 业务 auth 透传：/user/* /chat/*（切 RS256/JWKS 用户令牌�
 # 注意：/rag/* 已从本路由移除——YiBot 没有 /rag 处理器，留着只会把知识库请求
 # 引到没有该路由的上游（404/502）；知识库管理面一律走 R26（/rag/api/* → RAG 引擎）。
 # 若把 /rag/* 留在 R25，它会与 R26 同时命中 /rag/api/*，且先注册者胜出，
-# 结果是请求永远到不了引擎（已实测 502：上游 192.168.65.254:8000 连接被拒）。
+# 结果是请求永远到不了引擎（已实测 502：上游 192.168.65.254:6500 连接被拒）。
 curl -s -X PUT "$ADMIN/routes/25" -H "X-API-KEY: $KEY" -H 'Content-Type: application/json' -d '{
   "uris": ["/user/*", "/chat/*"],
   "plugins": {
