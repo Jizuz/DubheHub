@@ -7,9 +7,9 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -44,42 +44,50 @@ public class LlmStatusController {
                     "available", true,
                     "message", "需指定 modelCode 参数"));
         }
-        return policyResolver.resolve(modelCode).map(policy -> {
+        // WebFlux 事件循环线程上严禁 block()——熔断状态须沿响应式链异步汇聚
+        // （block 在 reactor-http-nio 线程直接抛 IllegalStateException，端点 500）。
+        return policyResolver.resolve(modelCode).flatMap(policy -> {
             Map<String, Object> out = new LinkedHashMap<>();
             out.put("available", true);
             out.put("model_code", policy.modelCode());
             out.put("policy_version", policy.version());
-            out.put("candidates", candidates(policy));
             out.put("ratelimit", ratelimit(policy));
             out.put("circuit_breaker", breaker(policy));
-            return out;
+            return candidates(policy).map(cands -> {
+                out.put("candidates", cands);
+                return out;
+            });
         }).defaultIfEmpty(Map.of(
                 "available", false,
                 "error", "未找到该模型的策略: " + modelCode));
     }
 
-    /** 候选链与各自的熔断状态。 */
-    private List<Map<String, Object>> candidates(LlmPolicy policy) {
-        List<Map<String, Object>> list = new ArrayList<>();
+    /** 候选链与各自的熔断状态（zip 异步合并，全链无 block）。 */
+    private Mono<List<Map<String, Object>>> candidates(LlmPolicy policy) {
         int threshold = policy.circuitBreaker().failThreshold();
         long cooldown = policy.circuitBreaker().cooldownSeconds();
-        for (LlmPolicy.Candidate c : policy.candidates()) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("seq", c.seq());
-            m.put("provider", c.provider());
-            m.put("upstream_model", c.upstreamModel());
-            m.put("timeout_ms", c.timeoutMs());
-            m.put("capabilities", c.capabilities());
-            m.put("fallback_allowed", c.isFallbackAllowed());
-            // 熔断状态（键维度与运行时一致：model_code:provider）
-            String key = policy.modelCode() + ":" + c.provider();
-            m.put("circuit_state",
-                    circuitBreaker.state(key, cooldown).block().name().toLowerCase());
-            m.put("callable",
-                    circuitBreaker.allowCall(key, threshold, cooldown).block());
-            list.add(m);
-        }
-        return list;
+        return Flux.fromIterable(policy.candidates())
+                .concatMap(c -> {
+                    // 熔断状态（键维度与运行时一致：model_code:provider）
+                    String key = policy.modelCode() + ":" + c.provider();
+                    Mono<String> stateMono = circuitBreaker.state(key, cooldown)
+                            .map(s -> s.name().toLowerCase());
+                    Mono<Boolean> callableMono =
+                            circuitBreaker.allowCall(key, threshold, cooldown);
+                    return Mono.zip(stateMono, callableMono).map(tuple -> {
+                        Map<String, Object> m = new LinkedHashMap<>();
+                        m.put("seq", c.seq());
+                        m.put("provider", c.provider());
+                        m.put("upstream_model", c.upstreamModel());
+                        m.put("timeout_ms", c.timeoutMs());
+                        m.put("capabilities", c.capabilities());
+                        m.put("fallback_allowed", c.isFallbackAllowed());
+                        m.put("circuit_state", tuple.getT1());
+                        m.put("callable", tuple.getT2());
+                        return m;
+                    });
+                })
+                .collectList();
     }
 
     /** 限流配置（不含密钥）。 */

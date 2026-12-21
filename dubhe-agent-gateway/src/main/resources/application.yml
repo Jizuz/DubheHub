@@ -23,10 +23,11 @@ server:
 
 agent-gateway:
   internal-token: ""   # /internal/* 双校验内部 token，生产由环境变量注入
-  # unify-gateway：agent-token 签发根密钥 K（与网关路由 jwt_secret、YiBot JWT_SECRET 三处同源；
-  # 生产由环境变量注入，默认空 = 签发端点 fail-fast，不影响其他端点）
+  # unify-gateway：agent-token 签发根密钥 K（与网关路由 jwt_secret、YiBot JWT_SECRET 三处同源）。
+  # 生产由环境变量 AGENT_GW_JWT_SECRET 注入强随机值；默认空 = 签发端点 fail-fast。
+  # 历史教训：真实密钥曾直接提交进本文件（已移除）——持旧值者必须立即轮换。
   jwt:
-    secret: e61ffe40a2fd5ed45429735012a1634f1643b7b22c01dddfac2f8a53c47a6ad0
+    secret: ${AGENT_GW_JWT_SECRET:}
   token:
     # agent-token 签发的 scope 白名单：默认开启（fail-safe）——
     # Agent 未被显式授权的 scope 一律拒绝签发。
@@ -37,7 +38,9 @@ agent-gateway:
 # unify-gateway：/internal/* 内网隔离生产配置（IP 白名单 + 内部令牌双校验）
 internal:
   access:
-    token: 188817e9643d2fb1a13c88e2cda4421a          # 生产必配强随机；未配置时跳过 token 校验（开发模式）
+    # 生产必配强随机（环境变量 AGENT_GW_INTERNAL_TOKEN 注入）；
+    # 默认空 = 开发模式（跳过 token 校验，仅 IP 白名单兜底）
+    token: ${AGENT_GW_INTERNAL_TOKEN:}
     allow-ips: 127.0.0.1,::1,172.16.0.0/12  # 生产追加 APISIX 容器网段
     trust-forwarded: false                      # 不信任 X-Forwarded-For（直连拓扑）
 

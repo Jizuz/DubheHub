@@ -31,25 +31,40 @@ local CACHE_TTL = 300
 
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
+-- 字符 → 值（模块级构建一次）
+local LOOKUP = {}
+for i = 1, #B64 do
+    LOOKUP[B64:sub(i, i)] = i - 1
+end
+
 --- base64url 解码 → 原始字节串
+-- 拒绝两类非法输入（不静默按 0 解码产生垃圾字节）：
+-- 1. 剥离尾部 padding 后长度 %4==1：base64 中不存在合法编码；
+-- 2. 含码表外字符（"=" 仅允许作为尾部 padding）。
 -- @param s base64url 字符串
 -- @return 原始字节串（失败返回 nil）
 function M.b64url_decode(s)
     if type(s) ~= "string" then return nil end
     s = s:gsub("-", "+"):gsub("_", "/")
-    local pad = (4 - #s % 4) % 4
-    s = s .. string.rep("=", pad)
-    local lookup = {}
-    for i = 1, #B64 do
-        lookup[B64:sub(i, i)] = i - 1
+    local padding = 0
+    s = s:gsub("=+$", function(m) padding = #m return "" end)
+    if padding > 2 then return nil end
+    local rem = #s % 4
+    if rem == 1 then return nil end
+    for i = 1, #s do
+        if not LOOKUP[s:sub(i, i)] then return nil end
+    end
+    local pad = (4 - rem) % 4
+    if pad > 0 then
+        s = s .. string.rep("A", pad) -- 以 A(=0) 填充，统一数值路径
     end
     local out = {}
     for i = 1, #s, 4 do
-        local vals = {}
-        for j = 0, 3 do
-            vals[j + 1] = lookup[s:sub(i + j, i + j)] or 0
-        end
-        local n = vals[1] * 262144 + vals[2] * 4096 + vals[3] * 64 + vals[4]
+        local v1 = LOOKUP[s:sub(i, i)]
+        local v2 = LOOKUP[s:sub(i + 1, i + 1)]
+        local v3 = LOOKUP[s:sub(i + 2, i + 2)]
+        local v4 = LOOKUP[s:sub(i + 3, i + 3)]
+        local n = v1 * 262144 + v2 * 4096 + v3 * 64 + v4
         out[#out + 1] = string.char(math.floor(n / 65536) % 256,
                 math.floor(n / 256) % 256, n % 256)
     end

@@ -94,4 +94,24 @@ cases["spec-traffic-S2 below threshold stays closed"] = function()
     assert(cb:allow("mcp-record"), "继续放行")
 end
 
+cases["spec-traffic-S2 half-open probe slot recovered after probe loss"] =
+function()
+    local clock = { now = 0 }
+    local cb = breaker.new(CONF, function() return clock.now end)
+    for _ = 1, 20 do
+        cb:allow("mcp-record")
+        cb:on_result("mcp-record", false)
+    end
+    clock.now = 31
+    assert(cb:allow("mcp-record"), "冷却后放行一次探测")
+    assert(not cb:allow("mcp-record"), "探测在飞时拒绝并发探测")
+    -- 探测请求丢失（连接断开/超时未上报 on_result）：
+    -- 超过一个 cooling 期后必须回收探测资格，否则永久卡死半开
+    clock.now = 31 + 31
+    local ok = cb:allow("mcp-record")
+    assert(ok, "探测丢失超过 cooling 后须回收资格继续探测，不得永久卡死半开")
+    cb:on_result("mcp-record", true)
+    assert(cb:state("mcp-record") == "closed", "新探测成功后恢复")
+end
+
 return cases

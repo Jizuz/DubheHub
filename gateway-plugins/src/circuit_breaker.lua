@@ -26,6 +26,7 @@ function M:_svc(key)
             results = {}, -- { {t, ok} } 滑动窗口
             opened_at = nil,
             probes_in_flight = 0,
+            probe_started_at = nil, -- 最近一次放行探测的时刻（丢失回收用）
         }
         self.services[key] = s
     end
@@ -38,6 +39,16 @@ function M:state(key)
         and (self.clock() - s.opened_at) >= self.cooling then
         s.state = "half_open"
         s.probes_in_flight = 0
+        s.probe_started_at = nil
+    end
+    if s.state == "half_open" and s.probes_in_flight > 0 then
+        -- 探测丢失回收：放行的探测若未上报结果（连接断开/超时丢失），
+        -- 不得超过一个 cooling 期占住唯一探测名额——否则永久卡死半开。
+        local started = s.probe_started_at or s.opened_at
+        if (self.clock() - started) >= self.cooling then
+            s.probes_in_flight = 0
+            s.probe_started_at = nil
+        end
     end
     return s.state
 end
@@ -68,6 +79,7 @@ function M:allow(key)
             }
         end
         s.probes_in_flight = s.probes_in_flight + 1
+        s.probe_started_at = self.clock()
         return true
     end
     return true

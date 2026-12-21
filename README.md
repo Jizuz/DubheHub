@@ -21,7 +21,7 @@
 |---|---|
 | 架构 | APISIX 数据面（Lua 插件链，南北向）+ SpringBoot 统一控制面（etcd 配置下发）+ dubhe-llm-proxy 模型数据面（WebFlux，东西向） |
 | 流量模式 | `mcp` / `sse` / `sse_cancel` / `auth` 四模式单插件 + 三组直通路由（`/oauth` `/.well-known` `/portal`） |
-| 测试基线 | 数据面 **149/149**（Lua 纯逻辑，本地可直接跑）· 控制面 **147/147**（JUnit5，含并入的 LLM 治理域用例；`-Ddubhehub.etcd.enabled=false` 内存实现可全量本地跑——`MigrationSchemaTest` 需本机 MySQL；etcd 集成路径需 `deploy/docker-compose.yml` 起 etcd，`ConfigPushTest` 竞速问题 2026-12-13 已修复，连续两轮全量全绿）· llm-proxy **69/69**（纯逻辑 53 + Redis/etcd 集成 16；集成测试需 `LLM_PROXY_TEST_REDIS_PASSWORD` 与本机 etcd，缺失时跳过而非假通过） |
+| 测试基线 | 数据面 **149/149**（Lua 纯逻辑，本地可直接跑）· 控制面 **153/153**（JUnit5，含并入的 LLM 治理域用例；`-Ddubhehub.etcd.enabled=false` 内存实现可全量本地跑——`MigrationSchemaTest` 需本机 MySQL；etcd 集成路径需 `deploy/docker-compose.yml` 起 etcd，`ConfigPushTest` 竞速问题 2026-12-13 已修复，连续两轮全量全绿）· llm-proxy **88/88**（本地直跑 72 + Redis 集成 16，含信封剥壳 / resolver 无效策略降级用例；Redis 集成需 `LLM_PROXY_TEST_REDIS_PASSWORD`，缺失时跳过而非假通过） |
 | 生产路由 | `register_prod_routes.sh` 路由组 R20–R31（含用户中心 R27–R30、模型调用 R31），零 mock |
 
 ## 目录
@@ -251,9 +251,12 @@ flowchart TD
 | 路由 / 重试 / 切换 | llm-proxy | model_code → 候选链顺序试；故障分类决定重试策略；token 已消费不重试 |
 | 用量账本 | 控制面 `t_llm_usage`（计量域接收） | llm-proxy 异步上报（**失败不阻断主流程**，request_id 幂等防双计），`vLLM/SiliconFlow` 侧 0 输入 token 用 22.8 经验系数估算 |
 | 价目 | 控制面（版本化） | 模型价目按版本生效，供成本核算 |
-| 代理形态 | llm-proxy `:6091` | OpenAI 兼容（`/v1/chat/completions`）——接入方只需改 base_url |
+| 代理形态 | llm-proxy `:6091` | OpenAI 兼容（`/v1/chat/completions`）——接入方只需改 base_url，model 字段可填任务语义别名（转发前由 llm-proxy 改写为当前候选 upstream_model，契约 v2 第三例外） |
+| 任务分级路由 | llm-proxy + 控制面注册表 | 轻决策任务用小模型档别名、深度推理用大模型档别名；model 同值时字节零接触（存量直写厂商模型名的调用零影响） |
 
 调用侧两条路径并存：**东西向**（YiBot 直调 `:6091`，东西向内部信任 `X-Internal-Token` 校验 `X-User-Id`）与**南北向**（R31 `/llm/v1/chat/completions`，用户令牌验签后由网关注入计量主体，见 §2.2）。
+
+**任务语义别名约定**（add-llm-task-model-routing）：model 字段填任务语义别名而非厂商模型名——轻决策任务（意图识别 / 工具选择）用小模型档别名 `intent-lite`（flash 级，跨厂商容灾）；深度推理 / 临床结论用大模型档别名 `med-reasoning`（max 级，`fallback_allowed=false` 防静默降级）。数据面转发前把顶层 `model` 改写为**当前候选**的 `upstream_model`（跨厂商切换后各家收各家名；同值时字节零接触，存量调用零影响）。种子注册：`sh deploy/register_llm_task_models.sh`（SKU 为示例，按运营决策替换）；别名集是运营约定，可按任务粒度扩展——**换供应商 / 换档位 = 控制面改候选链，业务代码零改动**。**生产形态启动**：`LLM_PROXY_STORE_BACKEND=redis`（激活 etcd 策略源 + watch + Redis 共享态；默认 `memory` 无治理路径）。上线顺序、验证与回滚命令见 `deploy/llm_task_models_rollout.md`（端到端彩排实测版）。YiBot 接入（另一仓库）：调用点 OpenAI 客户端 model 字段换成对应别名即可。
 
 ### 2.9 关键设计决策速览
 

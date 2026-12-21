@@ -6,6 +6,12 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * 本地开发 KMS（design §4.3）：AES-GCM 软实现，CMK 由种子派生，零外部依赖。
  * 仅用于开发与测试；生产替换为云 KMS 适配器。
+ *
+ * 设计约束（种子来源）：
+ * 本类不内置任何默认种子——CMK 材料必须由调用方注入。
+ * VaultConfig 在未显式配置 agent-gateway.kms.local-cmk-seed 时
+ * 生成进程内随机 CMK（重启后既有凭证不可解密，开发/测试可接受）；
+ * 显式配置强随机种子或接入云 KMS 是生产前提。
  */
 public class LocalDevKms implements KmsClient {
 

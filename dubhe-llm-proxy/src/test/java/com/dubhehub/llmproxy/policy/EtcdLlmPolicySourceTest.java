@@ -111,6 +111,27 @@ class EtcdLlmPolicySourceTest {
         assertTrue(payload.contains("\"version\":100"), "读出的应是原始 JSON");
     }
 
+    /**
+     * 生产端（LlmPolicyStore#envelope）写入的是信封结构
+     * {@code {"version":N,"payload":"<策略本体 JSON 字符串>"}}（与 gateway-policy 同构）。
+     * source 必须剥出 payload 本体——否则 parser 收到信封时找不到 candidates，
+     * 整份策略被误判无效（实测：注册后代理侧全部 500「策略无候选」）。
+     */
+    @Test
+    void fetchUnwrapsGatewayEnvelopeToPolicyPayload() throws Exception {
+        String key = uniqueKey();
+        String policy = policyJson(101, "med-chat");
+        String envelope = "{\"version\":101,\"payload\":"
+                + new com.fasterxml.jackson.databind.ObjectMapper()
+                        .writeValueAsString(policy) + "}";
+        kv.put(bytes(key), bytes(envelope)).join();
+
+        String payload = source.fetch(key).block(DurationHolder.TIMEOUT);
+        assertNotNull(payload, "信封形态的键值应被读出");
+        assertEquals(policy, payload,
+                "必须剥信封返回策略本体（payload 字段内容），而非信封原文");
+    }
+
     @Test
     void fetchMissingKeyReturnsEmpty() {
         String payload = source.fetch(uniqueKey()).block(DurationHolder.TIMEOUT);

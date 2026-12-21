@@ -13,6 +13,12 @@ import java.util.concurrent.ConcurrentHashMap;
  * 分片单写者审计队列（tasks 4.2）：
  * 片内串行追加（seq 单调 + 链式 prevHash），跨片并行；
  * 唯一写路径为 append，不提供任何更新/删除（audit-S4）。
+ *
+ * 设计约束（部署前提）：
+ * 分片锁为 JVM 进程内对象，单副本部署下方成立；多副本横向扩容时
+ * 两个副本会并发对同一分片分配相同 seq（DB 唯一键 uk_shard_seq 会拒绝
+ * 其中之一，但 seq 会出现空洞）。多副本部署必须先升级为 DB 级锁
+ * （SELECT ... FOR UPDATE / 唯一键冲突重试）或每副本独立分片前缀。
  */
 @Service
 public class AuditService {

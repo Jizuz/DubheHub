@@ -1,5 +1,7 @@
 package com.dubhehub.agentgateway.vault;
 
+import com.dubhehub.agentgateway.audit.AuditEvent;
+import com.dubhehub.agentgateway.audit.AuditService;
 import com.dubhehub.agentgateway.vault.entity.CredentialEntity;
 import com.dubhehub.agentgateway.vault.mapper.CredentialMapper;
 import org.slf4j.Logger;
@@ -24,8 +26,7 @@ public class CredentialVaultService {
 
     private final KmsClient kms;
     private final CredentialMapper credentialMapper;
-    private final com.dubhehub.agentgateway.vault.mapper.RevocationAuditMapper
-            auditMapper;
+    private final AuditService auditService;
 
     /** key_version → 明文 data key（仅内存，禁止落盘/日志/序列化）。 */
     private final Map<String, byte[]> dataKeyMemory = new ConcurrentHashMap<>();
@@ -38,10 +39,10 @@ public class CredentialVaultService {
 
     public CredentialVaultService(
             KmsClient kms, CredentialMapper credentialMapper,
-            com.dubhehub.agentgateway.vault.mapper.RevocationAuditMapper auditMapper) {
+            AuditService auditService) {
         this.kms = kms;
         this.credentialMapper = credentialMapper;
-        this.auditMapper = auditMapper;
+        this.auditService = auditService;
     }
 
     private DataKeyMaterial currentMaterial() {
@@ -174,7 +175,7 @@ public class CredentialVaultService {
 
     /**
      * 吊销凭证（credential-vault-S6）：CAS 置 status=0，仅首次生效；
-     * 生效时落一条审计告警事件（result=0，链式最简签名，组 4 完整化）。
+     * 生效时落一条审计告警事件（result=0）。
      */
     public void revokeCredential(String credId) {
         if (credId == null || credId.isBlank()) {
@@ -189,38 +190,19 @@ public class CredentialVaultService {
         log.info("credential revoked: credId={}", credId);
     }
 
+    /** 吊销审计分片（与数据面告警共用 t_audit_log 链式结构）。 */
     private static final String ALERT_SHARD = "vault-revoke";
-    private static final String GENESIS_HASH = "GENESIS";
 
+    /**
+     * 复用 AuditService.append 落吊销告警：与审计主链同一
+     * AuditHasher 12 字段 canonical + 分片锁（片内 seq/prev_hash 单写者，
+     * 并发吊销不会撞 uk_shard_seq），保证 AuditChainVerifier 可校验。
+     */
     private void emitRevocationAlert(String credId) {
-        Map<String, Object> last = auditMapper.lastOfShard(ALERT_SHARD);
-        String prevHash = GENESIS_HASH;
-        long seq = 1;
-        if (last != null && last.get("seq") != null) {
-            prevHash = String.valueOf(last.get("hashSign"));
-            seq = ((Number) last.get("seq")).longValue() + 1;
-        }
-        String errorMsg = "CREDENTIAL_REVOKED: " + credId;
-        String hashSign = sha256Hex(prevHash + "|" + seq + "|" + credId + "|"
-                + errorMsg);
-        auditMapper.insertAlert("local-vault", "vault-admin", null, credId,
-                errorMsg, hashSign, prevHash, ALERT_SHARD, seq);
-    }
-
-    private static String sha256Hex(String input) {
-        try {
-            java.security.MessageDigest digest =
-                    java.security.MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest(input.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(hash.length * 2);
-            for (byte b : hash) {
-                hex.append(Character.forDigit((b >> 4) & 0xF, 16))
-                        .append(Character.forDigit(b & 0xF, 16));
-            }
-            return hex.toString();
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 不可用", e);
-        }
+        auditService.append(ALERT_SHARD, new AuditEvent(
+                "local-vault", "credential", "vault-admin",
+                null, null, null, credId, "mcp_call", 0,
+                "CREDENTIAL_REVOKED: " + credId));
     }
 
     /** 测试钩子：内存解密总次数（断言明文无缓存）。 */

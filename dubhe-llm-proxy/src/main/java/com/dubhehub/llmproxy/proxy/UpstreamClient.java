@@ -9,8 +9,9 @@ import java.time.Duration;
 /**
  * 上游调用客户端。
  *
- * <p><b>协议透明</b>：请求体原样透传，仅注入 {@code Authorization}；
- * 响应体原样返回（含 tool_calls / usage / finish_reason）——
+ * <p><b>协议透明</b>：请求体原样透传，仅注入 {@code Authorization}（顶层 model
+ * 改写为候选 upstream_model 由调用方在转发前经 {@link ModelRewriter} 完成——
+ * 契约 v2 第三例外）；响应体原样返回（含 tool_calls / usage / finish_reason）——
  * 任何「顺手做的优化」都会击穿调用方的结构化输出（方案 D2）。
  */
 @Component

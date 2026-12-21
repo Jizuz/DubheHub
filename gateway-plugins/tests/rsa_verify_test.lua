@@ -19,6 +19,24 @@ cases["base64url 编解码可逆"] = function()
     assert(rsa.b64url_decode(enc) == raw, "编解码须可逆")
 end
 
+cases["base64url 非法编码长度与非法字符被拒"] = function()
+    -- %4==1 的长度在 base64 中不存在合法编码（1 字符 + 3 padding 非有效组），
+    -- 静默按 0 解码会产生垃圾字节并可能掩盖攻击者构造
+    assert(rsa.b64url_decode("A") == nil, "长度 %4==1 须拒绝")
+    assert(rsa.b64url_decode("abcde") == nil, "长度 %4==1 须拒绝")
+    -- 非法字符不得静默按 0 解码
+    assert(rsa.b64url_decode("a!cd") == nil, "非法字符须拒绝")
+    assert(rsa.b64url_decode("ab\0d") == nil, "NUL 字节须拒绝")
+    -- base64url 的 - 与 _ 合法
+    assert(rsa.b64url_decode("ab-d") ~= nil, "base64url '-' 须按 + 解码")
+    assert(rsa.b64url_decode("ab_d") ~= nil, "base64url '_' 须按 / 解码")
+    -- 合法长度与尾部 padding 回归
+    assert(rsa.b64url_decode("AA") == "\0", "%4==2 合法（1 字节）")
+    assert(rsa.b64url_decode("AAA") == "\0\0", "%4==3 合法（2 字节）")
+    assert(rsa.b64url_decode("AA==") == "\0", "尾部 padding 须正确裁剪（1 字节）")
+    assert(rsa.b64url_decode("AAA=") == "\0\0", "尾部 padding 须正确裁剪（2 字节）")
+end
+
 cases["JWK(RSA) → PEM：SubjectPublicKeyInfo 结构正确"] = function()
     -- 1024 位测试密钥（n/e 为 base64url）
     local jwk = {

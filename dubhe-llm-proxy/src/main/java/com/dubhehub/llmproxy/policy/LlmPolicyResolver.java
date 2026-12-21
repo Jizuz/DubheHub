@@ -60,15 +60,18 @@ public class LlmPolicyResolver {
                 return Mono.just(cached);
             }
             return source.fetch(policyKey(modelCode))
-                    .map(payload -> {
+                    .flatMap(payload -> {
                         LlmPolicyParser.ParseResult result = parser.parse(payload);
                         if (!result.isValid()) {
                             log.error("llm policy invalid, discarded: modelCode={}, reason={}",
                                     modelCode, result.error());
-                            return null;
+                            // 无效策略降级为空 Mono（调用方走「未找到策略」的受控
+                            // 4xx/5xx 分支）——绝不能向 map 返回 null：Reactor 的
+                            // map 禁止 null，会直接抛 NPE 打穿成 500（生产事故回归）。
+                            return Mono.<LlmPolicy>empty();
                         }
                         cache.putIfNewer(policyKey(modelCode), result.policy());
-                        return result.policy();
+                        return Mono.just(result.policy());
                     });
         });
     }

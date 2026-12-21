@@ -227,4 +227,24 @@ class LlmPolicyContractTest {
         assertFalse(policy.has("cache"),
                 "缓存段默认不下发（精确匹配缓存默认关闭，医疗语义缓存不做）");
     }
+
+    @Test
+    void consumerRulesDeclareModelRewriteException() {
+        boolean declared = false;
+        for (JsonNode rule : contract.path("consumer_rules")) {
+            if (rule.asText().contains("upstream_model")) {
+                declared = true;
+                break;
+            }
+        }
+        assertTrue(declared,
+                "契约 v2 第三例外：转发时须把请求体顶层 model 改写为"
+                        + "当前候选 upstream_model（别名治理闭环）");
+    }
+
+    @Test
+    void contractVersionIsTwo() {
+        assertEquals(2, contract.path("version").asInt(),
+                "model 改写例外入契约，契约版本必须为 2");
+    }
 }

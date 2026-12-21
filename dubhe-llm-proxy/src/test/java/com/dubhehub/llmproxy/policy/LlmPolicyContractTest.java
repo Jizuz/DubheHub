@@ -190,4 +190,24 @@ class LlmPolicyContractTest {
         assertTrue(result.isValid(),
                 "含未知字段的策略必须被接受（契约 consumer_rules 要求向前兼容）");
     }
+
+    @Test
+    void consumerRulesDeclareModelRewriteException() {
+        boolean declared = false;
+        for (JsonNode rule : contract.path("consumer_rules")) {
+            if (rule.asText().contains("upstream_model")) {
+                declared = true;
+                break;
+            }
+        }
+        assertTrue(declared,
+                "契约 v2 第三例外：转发时须把请求体顶层 model 改写为"
+                        + "当前候选 upstream_model（别名治理闭环）");
+    }
+
+    @Test
+    void contractVersionIsTwo() {
+        assertEquals(2, contract.path("version").asInt(),
+                "model 改写例外入契约，契约版本必须为 2");
+    }
 }

@@ -1,5 +1,7 @@
 package com.dubhehub.llmproxy.policy;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.etcd.jetcd.ByteSequence;
 import io.etcd.jetcd.KV;
 import io.etcd.jetcd.kv.GetResponse;
@@ -17,12 +19,20 @@ import java.util.concurrent.TimeUnit;
  * jetcd 是异步 API，用 {@link Mono#fromFuture} 直接桥接到响应式链，
  * 不引入额外线程池。
  *
+ * <p><b>信封剥壳</b>：生产端（控制面 LlmPolicyStore#envelope）写入的是与
+ * gateway-policy 同构的信封结构 {@code {"version":N,"payload":"<策略本体>"}}——
+ * 本类负责剥出 payload 本体再交给 {@link LlmPolicyParser}（传输层职责，
+ * parser 只认策略本体）。非信封形态（如直存本体的测试数据）原样透传。
+ *
  * <p>etcd 不可达时返回空 Mono——由上层 {@link LlmPolicyResolver} 决定
  * 「沿用最后已知策略」还是「无策略可用」。
  */
 public class EtcdLlmPolicySource implements LlmPolicySource {
 
     private static final Logger log = LoggerFactory.getLogger(EtcdLlmPolicySource.class);
+
+    /** 只读 JSON 树解析（线程安全），用于剥信封。 */
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final KV kvClient;
     /** 单次读取超时（秒）。 */
@@ -86,10 +96,28 @@ public class EtcdLlmPolicySource implements LlmPolicySource {
                 .map(GetResponse::getKvs)
                 .filter(kvs -> kvs != null && !kvs.isEmpty())
                 .map(kvs -> kvs.get(0).getValue().toString(StandardCharsets.UTF_8))
+                .map(EtcdLlmPolicySource::unwrapEnvelope)
                 .switchIfEmpty(Mono.defer(() ->
                         attempt < maxAttempts
                                 ? attempt(key, attempt + 1)
                                 : Mono.empty()));
+    }
+
+    /**
+     * 剥信封：控制面写入 {@code {"version":N,"payload":"<策略本体>"}}，
+     * 取 payload 字符串。非信封形态（无 payload 字段或非 JSON）原样透传——
+     * 合法性判定（整份丢弃防线）仍由 {@link LlmPolicyParser} 负责。
+     */
+    private static String unwrapEnvelope(String raw) {
+        try {
+            JsonNode node = MAPPER.readTree(raw);
+            if (node != null && node.isObject() && node.path("payload").isTextual()) {
+                return node.path("payload").asText();
+            }
+        } catch (Exception e) {
+            // 非 JSON：原样透传，交给 parser 做整份丢弃判定
+        }
+        return raw;
     }
 
     private static ByteSequence bytes(String s) {

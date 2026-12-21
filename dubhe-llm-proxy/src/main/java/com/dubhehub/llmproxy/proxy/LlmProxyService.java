@@ -21,7 +21,8 @@ import java.util.List;
  *
  * <p><b>三条硬约束</b>（方案 D2/D5/D12）：
  * <ol>
- *   <li>请求体除注入 Authorization 外<b>原样透传</b>；</li>
+ *   <li>请求体除注入 Authorization、把顶层 model 改写为当前候选
+ *   upstream_model（同值时字节零接触——契约 v2 第三例外）外<b>原样透传</b>；</li>
  *   <li>凭证<b>不缓存</b>，每次调用实时取用；</li>
  *   <li>计量只上报<b>元数据</b>（model/provider/token/耗时），不携带 prompt 与响应正文。</li>
  * </ol>
@@ -44,6 +45,7 @@ public class LlmProxyService {
     private static final Logger log = LoggerFactory.getLogger(LlmProxyService.class);
 
     private final UpstreamClient upstreamClient;
+    private final ModelRewriter modelRewriter;
     private final CredentialClient credentialClient;
     private final FailureClassifier classifier;
     private final CircuitBreaker circuitBreaker;
@@ -52,6 +54,7 @@ public class LlmProxyService {
     private final UsageReporter usageReporter;
 
     public LlmProxyService(UpstreamClient upstreamClient,
+                            ModelRewriter modelRewriter,
                             CredentialClient credentialClient,
                             FailureClassifier classifier,
                             CircuitBreaker circuitBreaker,
@@ -59,6 +62,7 @@ public class LlmProxyService {
                             UsageExtractor usageExtractor,
                             UsageReporter usageReporter) {
         this.upstreamClient = upstreamClient;
+        this.modelRewriter = modelRewriter;
         this.credentialClient = credentialClient;
         this.classifier = classifier;
         this.circuitBreaker = circuitBreaker;
@@ -71,7 +75,8 @@ public class LlmProxyService {
      * 执行一次模型调用。
      *
      * @param policy       已解析策略
-     * @param body         请求体（原样透传，仅注入 Authorization）
+     * @param body         请求体（原样透传；转发前按当前候选把顶层 model
+     *                     改写为 upstream_model，见 {@link ModelRewriter}）
      * @param requestId    请求标识（trace 与计量幂等键）
      * @param uid          计量主体（网关验签后注入的身份）
      * @param requestTools 请求是否携带 tools（决定能力位约束）
@@ -169,7 +174,11 @@ public class LlmProxyService {
         Duration timeout = Duration.ofMillis(candidate.timeoutMs());
         long start = System.currentTimeMillis();
 
-        return upstreamClient.post(candidate.baseUrl(), body, secret, timeout)
+        // 契约 v2 第三例外：转发前把顶层 model 改写为当前候选 upstream_model。
+        // 每次尝试按当前候选执行（切换后各家收各家名）；同值时字节零接触。
+        String upstreamBody = modelRewriter.rewrite(body, candidate.upstreamModel());
+
+        return upstreamClient.post(candidate.baseUrl(), upstreamBody, secret, timeout)
                 .flatMap(resp -> {
                     int attempts = attemptsSoFar + 1;
                     UpstreamResponse.TokenUsage usage = usageExtractor.extract(resp.body());

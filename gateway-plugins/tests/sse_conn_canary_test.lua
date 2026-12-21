@@ -44,6 +44,28 @@ cases["spec-sse-S8 dirty chunk filtered not forwarded"] = function()
     assert(dropped == 2, "2 条脏分片被过滤: " .. dropped)
 end
 
+cases["spec-sse-S8 tab does not exempt other control characters"] =
+function()
+    local emitted = {}
+    local stream = { emit = function(_, c) emitted[#emitted + 1] = c end }
+    -- 行内含 \t 同时含 \x01：不得因 \t 出现而豁免其他控制字符
+    local ok = sg.filter_chunk(stream, "data: a\tb\x01\n\n")
+    assert(not ok, "含 \\t 的行不得豁免其他控制字符（\\x01 须拒绝整片）")
+    assert(#emitted == 0, "脏分片不得下发")
+end
+
+cases["spec-sse-S8 tab in field value and trailing CR are legal"] =
+function()
+    local emitted = {}
+    local stream = { emit = function(_, c) emitted[#emitted + 1] = c end }
+    -- SSE 规范：字段值允许 \t；CRLF 分隔符按 \n 分行后行尾 \r 合法
+    local ok = sg.filter_chunk(stream, "data: hello\tworld\r\n\n")
+    assert(ok, "字段值 \\t 与行尾 CR 均为合法 SSE 内容")
+    assert(#emitted == 1 and emitted[1] == "data: hello\tworld\r\n\n",
+        "合法分片须原样透传")
+end
+
+
 cases["spec-sse-S9 canary binds version at connect time"] =
 function()
     local seq = { 0.05, 0.95 } -- v1 桶 [0,90)、v2 桶 [90,100)

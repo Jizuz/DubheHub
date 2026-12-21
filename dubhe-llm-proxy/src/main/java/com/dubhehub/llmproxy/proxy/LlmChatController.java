@@ -17,8 +17,11 @@ import java.util.Map;
 /**
  * OpenAI 兼容端点：{@code POST /v1/chat/completions}。
  *
- * <p><b>协议透明</b>：请求体原样转发（仅注入 Authorization），响应原样返回——
- * 调用方（YiBot 的 LangChain 客户端）无需任何改动，只把 base_url 指到这里。
+ * <p><b>协议透明</b>：请求体原样转发（仅注入 Authorization；model 声明业务
+ * 语义别名时，由数据面改写为当前候选 upstream_model——契约 v2 第三例外），
+ * 响应原样返回——调用方（YiBot 的 LangChain 客户端）无需任何改动，只把
+ * base_url 指到这里、model 字段填任务语义别名（如 intent-lite）即可获得
+ * 任务级模型路由。
  *
  * <p><b>身份</b>：计量主体取自 {@code X-On-Behalf-Of} 携带的用户令牌
  * （由调用方从用户中心取得）；本服务不自行解析令牌内容，仅作透传与计量归属——

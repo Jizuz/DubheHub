@@ -1,6 +1,6 @@
 {
   "contract": "llm-policy",
-  "version": 1,
+  "version": 2,
   "description": "控制面 llm 域下发给 dubhe-llm-proxy 的模型治理策略。与 gateway-policy 同构（etcd 下发 + version 防旧覆新 + 消费方本地缓存），但面向模型调用：路由候选链、容灾参数、限流、超时、价目。dubhe-llm-proxy 落地前本文件即为契约事实源。",
   "producer": "dubhe-agent-gateway:com.dubhehub.agentgateway.llm",
   "consumer": "dubhe-llm-proxy（待落地）",
@@ -121,7 +121,7 @@
     "version 必须是 number，否则整份策略视为无效（与 gateway-policy 同规则）",
     "消费方必须容忍未知字段与缺失的可选字段",
     "不得缓存任何 provider 凭证明文——credential_id 仅用于每次调用实时取明文",
-    "请求体除注入 Authorization 与补 stream_options.include_usage 外必须原样透传",
+    "请求体除注入 Authorization、补 stream_options.include_usage、把顶层 model 改写为当前候选 upstream_model（别名治理闭环，跨厂商切换后各家收各家名；同值时不得触碰请求体字节——存量直写厂商模型名的调用零影响）外必须原样透传",
     "响应字节一旦下发（流式首 chunk 之后）禁止重试与切换候选"
   ],
   "notes": [

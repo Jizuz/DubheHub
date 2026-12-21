@@ -162,8 +162,14 @@ function M.filter_chunk(stream, chunk)
             if head == ":" or line:match("^data:")
                 or line:match("^event:")
                 or line:match("^id:") or line:match("^retry:") then
-                -- 合法行；再查控制字符
-                if line:find("[%c]") and not line:find("\t") then
+                -- 合法行；再查控制字符。SSE 允许的例外仅 \t（字段值空白）
+                -- 与行尾 \r（CRLF 分隔符按 \n 分行后的残部）——
+                -- 不得因行内出现 \t 就豁免其他控制字符。
+                local body = line
+                if body:sub(-1) == "\r" then
+                    body = body:sub(1, -2)
+                end
+                if body:gsub("\t", ""):find("[%c]") then
                     legal = false
                     break
                 end
