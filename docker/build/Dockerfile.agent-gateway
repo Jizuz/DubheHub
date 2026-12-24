@@ -1,0 +1,33 @@
+# =============================================================================
+# DubheHub agent-gateway（控制面，6090）
+# 构建规则：本文件位于 docker/build/（build context）；DubheHub 仓库根经
+# compose 的 additional_contexts "app" 注入 —— 不向业务仓写入任何 Dockerfile。
+# =============================================================================
+FROM maven:3.9-eclipse-temurin-17 AS builder
+WORKDIR /build
+# 根 pom <modules> 声明了全部模块（目录缺失会导致 reactor 解析失败）
+# → 即使只构建 agent-gateway 也需拷入 llm-proxy 目录
+COPY --from=app pom.xml ./
+COPY --from=app dubhe-agent-gateway ./dubhe-agent-gateway
+COPY --from=app dubhe-llm-proxy ./dubhe-llm-proxy
+RUN --mount=type=cache,target=/root/.m2 mvn -q -pl :dubhe-agent-gateway -am package -DskipTests
+
+# 解包 Spring Boot 分层 jar（dependencies → loader → application 逐层拷贝）
+FROM eclipse-temurin:17-jre-jammy AS layers
+WORKDIR /work
+COPY --from=builder /build/dubhe-agent-gateway/target/*.jar application.jar
+RUN java -Djarmode=layertools -jar application.jar extract
+
+FROM eclipse-temurin:17-jre-jammy
+# 非 root 运行（uid 10001，与 K8s runAsNonRoot 对齐）
+RUN addgroup --system --gid 10001 app \
+    && adduser --system --uid 10001 --ingroup app --home /app app
+WORKDIR /app
+COPY --from=layers /work/dependencies/ ./
+COPY --from=layers /work/spring-boot-loader/ ./
+COPY --from=layers /work/snapshot-dependencies/ ./
+COPY --from=layers /work/application/ ./
+USER app
+EXPOSE 6090
+# docker stop 发 SIGTERM → Spring graceful shutdown（flush→drain→close）
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]

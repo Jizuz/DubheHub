@@ -1,0 +1,7 @@
+# =============================================================================
+# Elasticsearch 8.13.4 + infinilabs analysis-ik（中文分词，HolaRAG BM25 召回 +
+# veritas 指标/事件索引；插件版必须与 ES 版本严格一致）
+# =============================================================================
+FROM elasticsearch:8.13.4
+RUN elasticsearch-plugin install --batch \
+    https://get.infini.cloud/elasticsearch/analysis-ik/8.13.4

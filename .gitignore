@@ -10,3 +10,7 @@ node_modules/
 # 本地环境变量与密钥（含密钥，禁止入库）
 .env
 .env.local
+
+# docker 栈离线构件：mc 静态二进制（按 Dockerfile.minio-mc 注释自行下载）
+docker/build/mc.linux-arm64
+docker/build/mc.linux-amd64

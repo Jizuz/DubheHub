@@ -1,0 +1,28 @@
+# =============================================================================
+# DubheHub llm-proxy（LLM 数据面，6091）
+# 构建规则同 Dockerfile.agent-gateway（additional_contexts "app" = DubheHub 根）
+# =============================================================================
+FROM maven:3.9-eclipse-temurin-17 AS builder
+WORKDIR /build
+# 根 pom <modules> 声明全部模块 → 两模块目录都需拷入
+COPY --from=app pom.xml ./
+COPY --from=app dubhe-agent-gateway ./dubhe-agent-gateway
+COPY --from=app dubhe-llm-proxy ./dubhe-llm-proxy
+RUN --mount=type=cache,target=/root/.m2 mvn -q -pl :dubhe-llm-proxy -am package -DskipTests
+
+FROM eclipse-temurin:17-jre-jammy AS layers
+WORKDIR /work
+COPY --from=builder /build/dubhe-llm-proxy/target/*.jar application.jar
+RUN java -Djarmode=layertools -jar application.jar extract
+
+FROM eclipse-temurin:17-jre-jammy
+RUN addgroup --system --gid 10001 app \
+    && adduser --system --uid 10001 --ingroup app --home /app app
+WORKDIR /app
+COPY --from=layers /work/dependencies/ ./
+COPY --from=layers /work/spring-boot-loader/ ./
+COPY --from=layers /work/snapshot-dependencies/ ./
+COPY --from=layers /work/application/ ./
+USER app
+EXPOSE 6091
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]

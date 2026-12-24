@@ -1,0 +1,18 @@
+# =============================================================================
+# minio/mc 客户端本地镜像（minio-init 一次性 job 用）
+#
+# 为什么不用上游 minio/mc 镜像：本机对 docker.io 及常见加速镜像均不可达
+# 或 403。mc 为静态链接 Go 二进制，从官方 GitHub release 下载后打入本地
+# alpine —— 与上游镜像行为一致（ENTRYPOINT=mc）。
+#
+# 获取方式（RELEASE.tag 以实际为准，文件名含版本后缀）：
+#   curl -L -o build/mc.linux-arm64 \
+#     https://github.com/minio/mc/releases/download/<TAG>/mc.linux-arm64.<TAG>
+#
+# 注意：当前为 arm64 构建（Apple Silicon 宿主）。x86_64 主机部署时替换为
+# mc.linux-amd64（同名覆盖本文件旁的 mc.linux-arm64 或改下方 COPY）后重建。
+# =============================================================================
+FROM alpine:latest
+COPY mc.linux-arm64 /usr/bin/mc
+RUN chmod 755 /usr/bin/mc
+ENTRYPOINT ["mc"]

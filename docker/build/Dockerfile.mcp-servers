@@ -1,0 +1,33 @@
+# =============================================================================
+# mcp-servers（MCP 工具层，6400）
+# additional_contexts "app" = /Users/jizuz/WorkSpace/JAVA/work/mcp-servers
+# 注意：本仓 pom 未声明 spring-boot-maven-plugin（parent=starter-parent 3.3.4，
+# 无 <build> 段）→ mvn package 产出 plain jar，此处需补一次全限定 repackage
+# =============================================================================
+FROM maven:3.9-eclipse-temurin-17 AS builder
+WORKDIR /build
+COPY --from=app pom.xml ./
+RUN --mount=type=cache,target=/root/.m2 mvn -q dependency:go-offline -DskipTests || true
+COPY --from=app src ./src
+# 1) 常规打包（plain jar）→ 2) 显式调用 repackage 转可执行 fat jar
+#    （版本须与 parent spring-boot-starter-parent 3.3.4 对齐）
+RUN --mount=type=cache,target=/root/.m2 mvn -q package -DskipTests \
+    && mvn -q org.springframework.boot:spring-boot-maven-plugin:3.3.4:repackage \
+        -Dspring-boot.repackage.mainClass=com.jizuz.mcpserver.McpToolApplication
+
+FROM eclipse-temurin:17-jre-jammy AS layers
+WORKDIR /work
+COPY --from=builder /build/target/*.jar application.jar
+RUN java -Djarmode=layertools -jar application.jar extract
+
+FROM eclipse-temurin:17-jre-jammy
+RUN addgroup --system --gid 10001 app \
+    && adduser --system --uid 10001 --ingroup app --home /app app
+WORKDIR /app
+COPY --from=layers /work/dependencies/ ./
+COPY --from=layers /work/spring-boot-loader/ ./
+COPY --from=layers /work/snapshot-dependencies/ ./
+COPY --from=layers /work/application/ ./
+USER app
+EXPOSE 6400
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]

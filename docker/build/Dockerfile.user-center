@@ -1,0 +1,29 @@
+# =============================================================================
+# user-center（AS / 管理面，6200）
+# additional_contexts "app" = /Users/jizuz/WorkSpace/JAVA/work/user-center
+# =============================================================================
+FROM maven:3.9-eclipse-temurin-17 AS builder
+WORKDIR /build
+# pom 先拷贝 + go-offline：依赖层缓存，src 变更不重下依赖
+COPY --from=app pom.xml ./
+RUN --mount=type=cache,target=/root/.m2 mvn -q dependency:go-offline -DskipTests || true
+COPY --from=app src ./src
+RUN --mount=type=cache,target=/root/.m2 mvn -q package -DskipTests
+
+FROM eclipse-temurin:17-jre-jammy AS layers
+WORKDIR /work
+# target/*.jar 只匹配 Spring Boot fat jar（原始 jar 已被重命名为 .jar.original）
+COPY --from=builder /build/target/*.jar application.jar
+RUN java -Djarmode=layertools -jar application.jar extract
+
+FROM eclipse-temurin:17-jre-jammy
+RUN addgroup --system --gid 10001 app \
+    && adduser --system --uid 10001 --ingroup app --home /app app
+WORKDIR /app
+COPY --from=layers /work/dependencies/ ./
+COPY --from=layers /work/spring-boot-loader/ ./
+COPY --from=layers /work/snapshot-dependencies/ ./
+COPY --from=layers /work/application/ ./
+USER app
+EXPOSE 6200
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]

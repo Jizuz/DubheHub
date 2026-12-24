@@ -1,0 +1,785 @@
+# =============================================================================
+# DubheHub 全生态一键编排（unified compose）
+#
+# 端口与组件清单唯一真源：docs/万能医疗.md 附录 13.1（2026-12-16 端口重排）。
+# 相比 deploy/docker-compose.yml（仅 APISIX+etcd 的网关子栈），本文件把
+# DubheHub（agent-gateway / llm-proxy）、HolaRAG、mcp-servers、veritas、
+# user-center、YiBot 六仓 + 全部中间件编排为单栈：
+#
+#   基础设施  Redis / Nacos / etcd / ES(+IK) / Qdrant / RocketMQ5 / MinIO
+#             （+ 可选 profile: ollama）；MySQL 为外部实例（宿主/远端，
+#             先跑 docker/scripts/init-external-mysql.sh 建库建号）
+#   应用      APISIX 边缘网关、agent-gateway(6090)、llm-proxy(6091)、
+#             user-center(6200)、veritas(6210)、rag-web(6300)、
+#             mcp-servers(6400)、YiBot(6500)
+#   一次性    rocketmq-topics-init（主题预建）、minio-init（建桶）、
+#             bootstrap（工具/凭证/模型/路由注册 + agent-token 签发）
+#
+# 用法（全栈，演示 / 联调 / e2e 形态）：
+#   cd docker && cp .env.example .env   # 填 4 个必填密钥
+#   docker compose --profile apps up -d --build
+#   docker compose logs -f bootstrap    # 观察一次性注册（约 1~3 分钟）
+# 混合开发模式（本地 IDE 跑应用，compose 只起中间件 + APISIX + init）：
+#   docker compose up -d                # 详见 README「混合开发模式」
+#
+# 说明：
+#   - 首次 up 会阻塞至 bootstrap 完成（依赖链），全套就绪约 3~6 分钟；
+#   - Dockerfile 集中在 docker/build/，经 additional_contexts 引用各仓源码，
+#     不向任何业务仓写入文件；
+#   - 网络固定 172.28.0.0/16（落在控制面 internal.access.allow-ips 的
+#     172.16.0.0/12 白名单网段内，APISIX/llm-proxy 直连控制面免改代码）。
+# =============================================================================
+
+name: dubhe-ecosystem
+
+# Linux 宿主下解析 host.docker.internal（macOS/Windows Docker Desktop 原生支持）；
+# MYSQL_EXT_HOST 指向远端 IP 时该条目无害
+x-host-gateway: &host-gateway
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+
+services:
+  # ===========================================================================
+  # 基础设施（附录 13.1-B）
+  # 注：MySQL 不在本栈内 —— 使用外部实例（宿主/远端），须先在实例上执行
+  #     scripts/init-external-mysql.sh 建库建号（详见 README）；应用连接地址
+  #     取 .env：MYSQL_EXT_HOST / MYSQL_EXT_PORT（默认 host.docker.internal:3306）
+  # ===========================================================================
+  redis:
+    image: redis:7.2-alpine # 对齐本地/各仓生态版本（7.4 拉取受限时等效可用）
+    container_name: dubhe-redis
+    restart: unless-stopped
+    # demo 栈默认无密码（各仓默认 REDIS_PASSWORD 均为空）；
+    # 生产加密码需同步：command 追加 --requirepass + 各应用 REDIS_PASSWORD
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    networks:
+      - dubhe
+
+  nacos:
+    image: nacos/nacos-server:v2.5.1
+    container_name: dubhe-nacos
+    restart: unless-stopped
+    environment:
+      MODE: standalone
+      NACOS_AUTH_ENABLE: "false" # 内网演示栈不开鉴权；开启须同步各仓 username/password
+      JVM_XMS: 512m
+      JVM_XMX: 512m
+      JVM_XMN: 192m
+    ports:
+      - "8848:8848" # 控制台 / OpenAPI
+      - "9848:9848" # 2.x 客户端 gRPC（附录 B：未映射会导致注册/配置拉取失败）
+      - "9849:9849"
+    volumes:
+      - nacos_data:/home/nacos/data
+      - nacos_logs:/home/nacos/logs
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8848/nacos/v1/console/health/readiness || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    networks:
+      - dubhe
+
+  etcd:
+    # 策略热加载（agent 策略 / llm 策略）；ETCD_ENABLE_V2=true 为
+    # APISIX agent-gateway 插件 core.etcd v2 兼容所需（同 deploy/）
+    image: bitnami/etcd:3.5.16
+    container_name: dubhe-etcd
+    restart: unless-stopped
+    environment:
+      - ALLOW_NONE_AUTHENTICATION=yes
+      - ETCD_ADVERTISE_CLIENT_URLS=http://etcd:2379
+      - ETCD_LISTEN_CLIENT_URLS=http://0.0.0.0:2379
+      - ETCD_ENABLE_V2=true
+      # llm-proxy 前缀 watch 从当前 revision 起监听，历史回放会触发
+      # gRPC 单消息上限 → 必须开自动压缩（同 deploy/）
+      - ETCD_AUTO_COMPACTION_RETENTION=1000
+      - ETCD_AUTO_COMPACTION_MODE=revision
+    ports:
+      - "12379:2379"
+    volumes:
+      - etcd_data:/bitnami/etcd
+    healthcheck:
+      test: ["CMD-SHELL", "etcdctl endpoint health --endpoints=http://127.0.0.1:2379 2>/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks:
+      - dubhe
+
+  elasticsearch:
+    # 8.13.4 + infinilabs analysis-ik（HolaRAG BM25 召回 + veritas 指标/事件索引）
+    build:
+      context: ./build
+      dockerfile: Dockerfile.elasticsearch
+    image: dubhe/elasticsearch-ik:8.13.4
+    container_name: dubhe-elasticsearch
+    restart: unless-stopped
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false" # demo 内网栈；生产须开启并同步各仓 ES 账号
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports:
+      - "9200:9200"
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://127.0.0.1:9200/_cluster/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+    networks:
+      - dubhe
+
+  qdrant:
+    image: qdrant/qdrant:latest # 本地已有 v1.18.3；REST API 向后兼容 v1.13 集合操作
+    container_name: dubhe-qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+    networks:
+      - dubhe
+
+  rocketmq-namesrv:
+    image: apache/rocketmq:5.3.2 # 对齐本地 rmqbroker/rmqnamesrv 与 HolaRAG 生态版本
+    container_name: dubhe-rocketmq-namesrv
+    restart: unless-stopped
+    command: ["sh", "mqnamesrv"]
+    environment:
+      JAVA_OPT_EXT: "-Xms256m -Xmx256m"
+    volumes:
+      - rocketmq_namesrv_logs:/home/rocketmq/logs
+    networks:
+      - dubhe
+
+  rocketmq-broker:
+    # brokerIP1 = .env BROKER_IP（command 启动期由 sed 渲染进 conf）：
+    #   * 全栈模式（默认 rocketmq-broker）：容器网内直连，proxy / HolaRAG /
+    #     veritas 经 namesrv 拿到容器名地址直接寻址；
+    #   * 混合开发模式（BROKER_IP=host.docker.internal）：broker 以宿主网关
+    #     地址注册，本地应用与容器内应用两侧均经 10911 端口映射可达。
+    image: apache/rocketmq:5.3.2 # 对齐本地 rmqbroker/rmqnamesrv 与 HolaRAG 生态版本
+    # 镜像默认 uid 3000(rocketmq)：named volume 首挂空目录为 root 所有 →
+    # store 初始化无写权限（NPE 退出）。以 root 跑（demo 栈取舍，同 HolaRAG 时代 bind mount 的宽容等效）。
+    user: "0:0"
+    container_name: dubhe-rocketmq-broker
+    restart: unless-stopped
+    depends_on:
+      rocketmq-namesrv:
+        condition: service_started
+    # BROKER_IP 为 compose 变量（.env 单一真源，解析期完成替换→sed 拿到字面值）
+    command:
+      - sh
+      - -c
+      - |
+        mkdir -p /home/rocketmq/conf \
+        && sed "s|^brokerIP1[[:space:]]*=.*|brokerIP1=${BROKER_IP:-rocketmq-broker}|" \
+            /conf/broker.conf > /home/rocketmq/conf/broker.conf \
+        && exec sh mqbroker -n rocketmq-namesrv:9876 -c /home/rocketmq/conf/broker.conf
+    environment:
+      JAVA_OPT_EXT: "-Xms1g -Xmx1g" # broker 5.x 初始化（CommitLog mmap 等）超 512m，低于此值启动期 NPE 退出
+    ports:
+      - "${BROKER_PORT_HOST:-10911}:10911" # 混合模式本地直连 broker；全栈模式宿主侧空转无害
+    volumes:
+      - rocketmq_broker_data:/home/rocketmq/store
+      - rocketmq_broker_logs:/home/rocketmq/logs
+      - ./rocketmq/broker.conf:/conf/broker.conf:ro # 模板（command 渲染到 conf/，见上）
+    healthcheck: # broker 注册进 namesrv 才算健康（veritas selfcheck 依赖）
+      test: ["CMD-SHELL", "sh mqadmin clusterList -n rocketmq-namesrv:9876 2>/dev/null | grep -q broker-a || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 20
+      start_period: 30s
+    networks:
+      - dubhe
+
+  rocketmq-proxy:
+    # 5.x proxy 必须独立进程（附录 B：broker.enableProxy 不会拉起它）
+    image: apache/rocketmq:5.3.2 # 对齐本地 rmqbroker/rmqnamesrv 与 HolaRAG 生态版本
+    container_name: dubhe-rocketmq-proxy
+    restart: unless-stopped
+    depends_on:
+      rocketmq-namesrv:
+        condition: service_started
+      rocketmq-broker:
+        condition: service_started
+    command: ["sh", "mqproxy", "-n", "rocketmq-namesrv:9876"] # gRPC 默认监听 8081
+    environment:
+      JAVA_OPT_EXT: "-Xms256m -Xmx256m"
+    ports:
+      - "8876:8081"
+    volumes:
+      - rocketmq_proxy_logs:/home/rocketmq/logs
+    networks:
+      - dubhe
+
+  minio:
+    image: minio/minio:latest
+    container_name: dubhe-minio
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    ports:
+      - "9000:9000" # S3 API（HolaRAG 原始文件桶）
+      - "9001:9001" # Console
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      # 标准镜像（quay 系新版）自带 curl → 真 API 探测；本地旧 tag 无 curl 时
+      # 逐级退化 wget（alpine 系）→ 进程探针，就绪性由 minio-init 的 mc 重试兜底。
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/minio/health/live || wget -qO /dev/null http://localhost:9000/minio/health/live || minio --version"]
+      interval: 15s
+      timeout: 10s
+      retries: 12
+      start_period: 20s
+    networks:
+      - dubhe
+
+  ollama:
+    # 备用 embedding 通道（主通道 DashScope 失败时故障转移）：
+    #   docker compose --profile ollama up -d ollama
+    #   docker compose exec ollama ollama pull qwen3-embedding:0.6b
+    #   .env 设 OLLAMA_EMBEDDING_ENABLED=true
+    image: ollama/ollama:latest
+    container_name: dubhe-ollama
+    restart: unless-stopped
+    profiles: ["ollama"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    networks:
+      - dubhe
+
+  # ===========================================================================
+  # 一次性初始化（restart: no，幂等可重跑）
+  # ===========================================================================
+  rocketmq-topics-init:
+    # 主题预建（broker.conf 关闭了 autoCreateTopicEnable）：
+    #   hola_rag_doc_change（事务）/ hola_rag_chunk_index（普通）
+    #   veritas-metric-delta / veritas-metric-dlt
+    image: apache/rocketmq:5.3.2 # 对齐本地 rmqbroker/rmqnamesrv 与 HolaRAG 生态版本
+    container_name: dubhe-rocketmq-topics-init
+    restart: "no"
+    depends_on:
+      rocketmq-broker:
+        condition: service_healthy
+    volumes:
+      - ./rocketmq/init-topics.sh:/rocketmq-init/init-topics.sh:ro
+    entrypoint: ["sh", "/rocketmq-init/init-topics.sh"]
+    networks:
+      - dubhe
+
+  minio-init:
+    # mc 客户端本地构建（拉取通道受限时替代上游 minio/mc 镜像；见 build/ 注释）
+    build:
+      context: ./build
+      dockerfile: Dockerfile.minio-mc
+    image: dubhe/minio-mc:latest
+    container_name: dubhe-minio-init
+    restart: "no"
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        for i in $$(seq 1 15); do
+          mc alias set dubhe http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" && break
+          echo "[minio-init] minio 未就绪，2s 后重试（$$i/15）"; sleep 2
+        done
+        mc mb --ignore-existing dubhe/hola-rag
+        echo "[minio-init] bucket hola-rag ready"
+    networks:
+      - dubhe
+
+  # ===========================================================================
+  # 应用层（附录 13.1-A：6xxx 段）
+  # ===========================================================================
+  apisix:
+    image: apache/apisix:3.19.0-debian
+    container_name: dubhe-apisix
+    restart: unless-stopped
+    depends_on:
+      etcd:
+        condition: service_healthy
+      nacos:
+        condition: service_healthy # discovery.nacos 指向容器内 nacos:8848
+    volumes:
+      # 数据面纯逻辑核心 → APISIX deps lua path（同 deploy/）
+      - ../gateway-plugins/src:/usr/local/apisix/deps/share/lua/5.1/src:ro
+      # 插件壳（文件名必须用横线；改动后需 restart）
+      - ../deploy/apisix_plugins/agent-gateway.lua:/usr/local/apisix/apisix/plugins/agent-gateway.lua:ro
+      # 容器网络适配版（nacos:8848 + prometheus 导出 0.0.0.0 供 veritas 抓取）；
+      # APISIX 启动会写回 instance_id，挂载不可加 :ro（同 deploy/）
+      - ./apisix/config.yaml:/usr/local/apisix/conf/config.yaml
+    ports:
+      - "6080:6180" # 统一网关入口（/agent/v1/* /oauth/* /llm/v1/* /mcp/*）
+      - "6082:6182" # Admin API + Dashboard UI（开发/e2e；生产须收敛）
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6180' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    networks:
+      - dubhe
+
+  agent-gateway:
+    # DubheHub 统一控制面（6090）：外部 MySQL Flyway + etcd 策略下发 + agent-token 签发
+    build:
+      context: ./build
+      dockerfile: Dockerfile.agent-gateway
+      additional_contexts:
+        app: .. # DubheHub 仓库根
+    image: dubhe/agent-gateway:latest
+    container_name: dubhe-agent-gateway
+    profiles: ["apps"] # 混合开发模式：默认只起中间件，--profile apps 才起全栈
+    restart: unless-stopped # 外部 MySQL 未就绪时崩溃重拉，直至连上
+    <<: *host-gateway
+    depends_on:
+      etcd:
+        condition: service_healthy
+    environment:
+      # 外部 MySQL（宿主/远端实例；账号由 scripts/init-external-mysql.sh 预建）
+      SPRING_DATASOURCE_URL: jdbc:mysql://${MYSQL_EXT_HOST:-host.docker.internal}:${MYSQL_EXT_PORT:-3306}/dubhe_hub?useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC
+      SPRING_DATASOURCE_USERNAME: ${DUBHE_MYSQL_USER:-dubhe_hub}
+      SPRING_DATASOURCE_PASSWORD: ${DUBHE_MYSQL_PASSWORD:-dubhe}
+      DUBHEHUB_ETCD_ENDPOINTS: http://etcd:2379
+      AGENT_GW_JWT_SECRET: ${AGENT_GW_JWT_SECRET:?请在 docker/.env 设置强随机值}
+      AGENT_GW_INTERNAL_TOKEN: ${AGENT_GW_INTERNAL_TOKEN:?请在 docker/.env 设置强随机值}
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+    ports:
+      - "6090:6090"
+    stop_grace_period: 30s # Spring graceful shutdown（flush→drain→close）
+    healthcheck: # 无 actuator，TCP 探活（bootstrap 内再叠加 Flyway 就绪缓冲）
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6090' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+    networks:
+      - dubhe
+
+  llm-proxy:
+    # DubheHub LLM 数据面（6091）：etcd 策略 watch + Redis 共享态限流/熔断
+    build:
+      context: ./build
+      dockerfile: Dockerfile.llm-proxy
+      additional_contexts:
+        app: ..
+    image: dubhe/llm-proxy:latest
+    container_name: dubhe-llm-proxy
+    profiles: ["apps"] # 混合开发模式：默认只起中间件，--profile apps 才起全栈
+    restart: unless-stopped
+    depends_on:
+      redis:
+        condition: service_healthy
+      etcd:
+        condition: service_healthy
+      agent-gateway:
+        condition: service_healthy
+    environment:
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      LLM_PROXY_REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      DUBHEHUB_ETCD_ENDPOINTS: http://etcd:2379
+      # 生产形态开关（application.yml 注释指定的注入位）：redis 后端激活
+      # etcd 策略源 + watch + 共享态限流/熔断
+      LLM_PROXY_STORE_BACKEND: redis
+      # 控制面（内网直连，不走网关）：凭证取用 + 用量上报
+      LLM_PROXY_CONTROLPLANE_BASE_URL: http://agent-gateway:6090
+      LLM_PROXY_CONTROLPLANE_INTERNAL_TOKEN: ${AGENT_GW_INTERNAL_TOKEN:?请在 docker/.env 设置强随机值}
+      LLM_PROXY_USAGE_BASE_URL: http://agent-gateway:6090
+      LLM_PROXY_USAGE_INTERNAL_TOKEN: ${AGENT_GW_INTERNAL_TOKEN:?请在 docker/.env 设置强随机值}
+      JAVA_OPTS: "-Xms256m -Xmx512m"
+    ports:
+      - "6091:6091"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6091' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    networks:
+      - dubhe
+
+  user-center:
+    # AS / 管理面（6200）：外部 MySQL Flyway + Redis 会话 + Nacos 注册（dubhe-user-center）
+    build:
+      context: ./build
+      dockerfile: Dockerfile.user-center
+      additional_contexts:
+        app: ../../../JAVA/work/user-center
+    image: dubhe/user-center:latest
+    container_name: dubhe-user-center
+    profiles: ["apps"] # 混合开发模式：默认只起中间件，--profile apps 才起全栈
+    restart: unless-stopped
+    <<: *host-gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+      nacos:
+        condition: service_healthy
+    environment:
+      NACOS_ADDR: nacos:8848
+      NACOS_NAMESPACE: public
+      # 与 R27 路由 discovery_args（group_name=DEFAULT_GROUP）对齐：
+      # 本仓默认 DUBHE_GROUP，若在 DEFAULT_GROUP 找不到服务会被网关 503
+      NACOS_GROUP: ${USER_CENTER_NACOS_GROUP:-DEFAULT_GROUP}
+      # 外部 MySQL（账号由 scripts/init-external-mysql.sh 预建）
+      MYSQL_HOST: ${MYSQL_EXT_HOST:-host.docker.internal}
+      MYSQL_PORT: ${MYSQL_EXT_PORT:-3306}
+      MYSQL_DB: user
+      MYSQL_USER: ${USER_CENTER_MYSQL_USER:-dubhe_user_center}
+      MYSQL_PASSWORD: ${USER_CENTER_MYSQL_PASSWORD:-test-pwd}
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      # OIDC issuer：对外统一走网关入口（浏览器经 6080 访问 /oauth/*）
+      USER_CENTER_ISSUER: ${USER_CENTER_ISSUER:-http://localhost:6080}
+      # 固定签名密钥库（生产推荐）：解开注释并挂载密钥文件
+      # USER_CENTER_KEYSTORE: /keystore/signing.p12
+      # USER_CENTER_KEYSTORE_PASSWORD: ${USER_CENTER_KEYSTORE_PASSWORD:-}
+      # USER_CENTER_KEY_ALIAS: user-center-signing
+      # USER_CENTER_KEY_PASSWORD: ${USER_CENTER_KEYSTORE_PASSWORD:-}
+      # 未挂载 = 开发期自动生成（每次重启 kid 变化，网关 JWKS 缓存会短暂失效）
+    # volumes:
+    #   - ${USER_CENTER_KEYSTORE_PATH:-/dev/null}:/keystore/signing.p12:ro
+    ports:
+      - "6200:6200"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6200' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+    networks:
+      - dubhe
+
+  veritas:
+    # 指标服务端（6210）：prod profile + selfcheck fail-fast
+    # （Nacos/ES/Redis/RocketMQ 任一不可用即拒绝启动，故全部 healthy 依赖）
+    build:
+      context: ./build
+      dockerfile: Dockerfile.veritas
+      additional_contexts:
+        app: ../../../JAVA/work/veritas
+    image: dubhe/veritas:latest
+    container_name: dubhe-veritas
+    profiles: ["apps"] # 混合开发模式：默认只起中间件，--profile apps 才起全栈
+    restart: unless-stopped
+    depends_on:
+      nacos:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      rocketmq-broker:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      NACOS_ADDR: nacos:8848
+      NACOS_NAMESPACE: public
+      ES_URIS: http://elasticsearch:9200
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      ROCKETMQ_NAMESRV: rocketmq-namesrv:9876
+      # APISIX 非 Nacos 注册者 → 静态抓取清单（apisix/config.yaml 已把
+      # prometheus 导出改为 0.0.0.0:9091）
+      VERITAS_SCRAPE_TARGETS: apisix:9091
+    ports:
+      - "6210:6210"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6210' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+    networks:
+      - dubhe
+
+  holarag:
+    # RAG 引擎 rag-web（6300）：外部 MySQL + ES(ik) + Qdrant +
+    # RocketMQ5 proxy(gRPC) + MinIO 桶 + Nacos 注册（hola-rag）
+    build:
+      context: ./build
+      dockerfile: Dockerfile.holarag
+      additional_contexts:
+        app: ../../HolaRAG
+    image: dubhe/holarag:latest
+    container_name: dubhe-holarag
+    profiles: ["apps"] # 混合开发模式：默认只起中间件，--profile apps 才起全栈
+    restart: unless-stopped
+    <<: *host-gateway
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      rocketmq-proxy:
+        condition: service_started
+      rocketmq-topics-init:
+        condition: service_completed_successfully # 主题先建（关闭了自动建题）
+      minio-init:
+        condition: service_completed_successfully # 桶先建
+      nacos:
+        condition: service_healthy
+    environment:
+      SERVER_PORT: "6300"
+      # 外部 MySQL（账号由 scripts/init-external-mysql.sh 预建）
+      MYSQL_URL: jdbc:mysql://${MYSQL_EXT_HOST:-host.docker.internal}:${MYSQL_EXT_PORT:-3306}/hola_rag?useUnicode=true&characterEncoding=utf8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
+      MYSQL_USERNAME: ${HOLA_MYSQL_USER:-hola}
+      MYSQL_PASSWORD: ${HOLA_MYSQL_PASSWORD:-hola}
+      ROCKETMQ_PROXY_ENDPOINT: rocketmq-proxy:8081
+      ELASTICSEARCH_URIS: http://elasticsearch:9200
+      QDRANT_REST_URL: http://qdrant:6333
+      NACOS_SERVER_ADDR: nacos:8848
+      NACOS_USERNAME: nacos
+      NACOS_PASSWORD: nacos
+      OBJECT_STORE_TYPE: minio
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minioadmin}
+      MINIO_BUCKET: hola-rag
+      # MCP 网关鉴权（引擎 gateway-auth 同值；bootstrap 注册 cred-mcp-tools-001
+      # 与 cred-rag-engine-001，secret 同为 MCP_GATEWAY_TOKEN）
+      MCP_GATEWAY_TOKEN: ${MCP_GATEWAY_TOKEN:?请在 docker/.env 设置强随机值}
+      # 主 embedding 通道（百炼 compatible-mode）；未配置则向量链路降级
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      # 备用 embedding 通道（--profile ollama 启用后置 true）
+      OLLAMA_EMBEDDING_ENABLED: ${OLLAMA_EMBEDDING_ENABLED:-false}
+      OLLAMA_BASE_URL: http://ollama:11434/v1
+    ports:
+      - "6300:6300"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6300' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+    networks:
+      - dubhe
+
+  mcp-servers:
+    # MCP 工具层（6400）：Nacos 注册 mcp-tool-server（R20 路由 discovery 依赖），
+    # 检索请求转发 HolaRAG（运行时依赖，不设启动依赖以免拉长就绪链）
+    build:
+      context: ./build
+      dockerfile: Dockerfile.mcp-servers
+      additional_contexts:
+        app: ../../../JAVA/work/mcp-servers
+    image: dubhe/mcp-servers:latest
+    container_name: dubhe-mcp-servers
+    profiles: ["apps"] # 混合开发模式：默认只起中间件，--profile apps 才起全栈
+    restart: unless-stopped
+    depends_on:
+      nacos:
+        condition: service_healthy
+    environment:
+      RAG_ENGINE_BASE_URL: http://holarag:6300
+      # application.yml 中 nacos 地址与 register-enabled 硬编码 → JSON 整体覆盖：
+      # register-enabled=true（R20 Nacos discovery 的前提）
+      SPRING_APPLICATION_JSON: |
+        {
+          "mcp": { "gateway-auth": { "token": "${MCP_GATEWAY_TOKEN:?请在 docker/.env 设置强随机值}" } },
+          "spring": { "cloud": { "nacos": {
+            "config": { "server-addr": "nacos:8848", "namespace": "public" },
+            "discovery": { "server-addr": "nacos:8848", "namespace": "public", "group": "DEFAULT_GROUP", "register-enabled": true }
+          } } }
+        }
+    ports:
+      - "6400:6400"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/6400' || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+    networks:
+      - dubhe
+
+  bootstrap:
+    # 全栈一次性引导（幂等，可 docker compose run --rm bootstrap 重跑）：
+    #  ① YiBot 六工具/网关凭证/RBAC/agent-token（deploy/register_yibot_resources.sh）
+    #  ② LLM 厂商凭证托管（cred-dashscope / cred-zhipu）+ 任务模型路由
+    #     （deploy/register_llm_task_models.sh：intent-lite / med-reasoning）
+    #  ③ 生产路由注册（deploy/register_prod_routes.sh PHASE=switch，容器名上游）
+    #  ④ agent-token 写入共享卷（yibot entrypoint 读取 → 无需手工回填 .env）
+    image: curlimages/curl:8.11.1
+    container_name: dubhe-bootstrap
+    profiles: ["apps"] # 随应用层：混合模式由本地手动跑 deploy/ 注册脚本替代
+    restart: "no"
+    depends_on:
+      agent-gateway:
+        condition: service_healthy
+      apisix:
+        condition: service_started
+      user-center:
+        condition: service_healthy
+      mcp-servers:
+        condition: service_healthy
+      holarag:
+        condition: service_healthy
+    environment:
+      # ---- 控制面（agent-gateway /internal/*）----
+      CP_URL: http://agent-gateway:6090
+      INTERNAL_TOKEN: ${AGENT_GW_INTERNAL_TOKEN:?请在 docker/.env 设置强随机值}
+      MCP_GATEWAY_TOKEN: ${MCP_GATEWAY_TOKEN:?请在 docker/.env 设置强随机值}
+      AGENT_TOKEN_TTL_MINUTES: ${AGENT_TOKEN_TTL_MINUTES:-1440}
+      # ---- APISIX Admin API + 网关根密钥 K（三脚本均已环境化）----
+      ADMIN_URL: http://apisix:6182/apisix/admin
+      ADMIN_KEY: ${APISIX_ADMIN_KEY:-edd1c9f034335f136f87ad84b625c8f1}
+      JWT_SECRET: ${AGENT_GW_JWT_SECRET:?请在 docker/.env 设置强随机值}
+      PHASE: all # 全新 etcd：add（oauth 直通）+ switch（RS256）一次到位
+      # ---- 容器网络上游（覆盖三脚本 host.docker.internal 默认值）----
+      RAG_ENGINE_HOST: holarag
+      RAG_ENGINE_PORT: "6300"
+      LLM_PROXY_HOST: llm-proxy
+      LLM_PROXY_PORT: "6091"
+      YIBOT_HOST: yibot
+      YIBOT_PORT: "6500"
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      USER_CENTER_JWKS_URL: http://user-center:6200/.well-known/jwks.json
+      # ---- LLM 厂商（留空则跳过模型路由注册，llm-proxy 无候选可切）----
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      ZHIPU_API_KEY: ${ZHIPU_API_KEY:-}
+      SHARED_DIR: /shared
+    volumes:
+      - ../deploy:/dubhe-deploy:ro # 复用仓内注册脚本（单一真源，避免拷贝漂移）
+      - ./scripts/bootstrap.sh:/docker-scripts/bootstrap.sh:ro
+      - bootstrap_shared:/shared
+    entrypoint: ["sh", "/docker-scripts/bootstrap.sh"]
+    networks:
+      - dubhe
+
+  yibot:
+    # 多 Agent 编排（6500）：FastAPI + LangGraph；agent-token 由 bootstrap
+    # 经共享卷注入（DUBHEHUB_AGENT_TOKEN 留空即自动读取）
+    build:
+      context: ./build
+      dockerfile: Dockerfile.yibot
+      additional_contexts:
+        app: ../../YiBot
+    image: dubhe/yibot:latest
+    container_name: dubhe-yibot
+    profiles: ["apps"] # 混合开发模式：默认只起中间件，--profile apps 才起全栈
+    restart: unless-stopped
+    <<: *host-gateway
+    depends_on:
+      redis:
+        condition: service_healthy
+      agent-gateway:
+        condition: service_healthy
+      user-center:
+        condition: service_healthy
+      bootstrap:
+        condition: service_completed_successfully
+    environment:
+      PORT: "6500"
+      # 业务库（SQLAlchemy 同步）+ checkpointer（aiomysql，字段同库）——
+      # 外部 MySQL（账号由 scripts/init-external-mysql.sh 预建；
+      # alembic 在 entrypoint 幂等迁移业务表）
+      DATABASE_URI: mysql+pymysql://${YIBOT_MYSQL_USER:-yibot}:${YIBOT_MYSQL_PASSWORD:-yibot}@${MYSQL_EXT_HOST:-host.docker.internal}:${MYSQL_EXT_PORT:-3306}/yibot?charset=utf8mb4
+      MYSQL_HOST: ${MYSQL_EXT_HOST:-host.docker.internal}
+      MYSQL_PORT: ${MYSQL_EXT_PORT:-3306}
+      MYSQL_USER: ${YIBOT_MYSQL_USER:-yibot}
+      MYSQL_PASSWORD: ${YIBOT_MYSQL_PASSWORD:-yibot}
+      MYSQL_DB: yibot
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      # 鉴权：验签走用户中心 JWKS（容器内直连），身份信任网关注入头
+      AUTH_ENABLED: "true"
+      TRUST_GATEWAY_IDENTITY: "true"
+      USER_CENTER_JWKS_URL: http://user-center:6200/.well-known/jwks.json
+      # DubheHub 接入点（容器内直连网关/控制面）
+      DUBHEHUB_GATEWAY_BASE: http://apisix:6180
+      DUBHEHUB_CONTROL_PLANE_BASE: http://agent-gateway:6090
+      DUBHEHUB_AGENT_TOKEN: ${DUBHEHUB_AGENT_TOKEN:-}
+      # LLM 经网关（R31 /llm/v1/*）；model 填任务语义别名（bootstrap 已注册）
+      LLM_PROXY_BASE_URL: http://apisix:6180/llm/v1
+      LLM_PROXY_TOKEN: ${AGENT_GW_INTERNAL_TOKEN:?请在 docker/.env 设置强随机值}
+      LLM_MODEL_CODE: ${LLM_MODEL_CODE:-med-chat}
+      LLM_MODEL_CODE_INTENT: ${LLM_MODEL_CODE_INTENT:-intent-lite}
+      LLM_MODEL_CODE_REASONING: ${LLM_MODEL_CODE_REASONING:-med-reasoning}
+      # 监控域 ES（反馈事件投影；FEEDBACK_HASH_SALT 与离线评测器保持一致）
+      ES_HOST: http://elasticsearch:9200
+      FEEDBACK_HASH_SALT: ${FEEDBACK_HASH_SALT:?请在 docker/.env 设置强随机值}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      AMAP_KEY: ${AMAP_KEY:-}
+    volumes:
+      - bootstrap_shared:/shared:ro # entrypoint 读取 /shared/agent-token
+    ports:
+      - "6500:6500"
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:6500/', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    networks:
+      - dubhe
+
+# =============================================================================
+# 网络 / 卷
+# =============================================================================
+networks:
+  dubhe:
+    driver: bridge
+    ipam:
+      config:
+        # 固定网段：落在 agent-gateway internal.access.allow-ips
+        # （172.16.0.0/12）白名单内 → APISIX / llm-proxy / bootstrap 直连控制面免改代码
+        - subnet: 172.28.0.0/16
+
+volumes:
+  redis_data:
+  nacos_data:
+  nacos_logs:
+  etcd_data:
+  es_data:
+  qdrant_data:
+  rocketmq_namesrv_logs:
+  rocketmq_broker_data:
+  rocketmq_broker_logs:
+  rocketmq_proxy_logs:
+  minio_data:
+  ollama_data:
+  bootstrap_shared:

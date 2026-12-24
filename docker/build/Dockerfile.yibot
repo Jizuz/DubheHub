@@ -1,0 +1,29 @@
+# =============================================================================
+# YiBot（多 Agent 编排，6500）— FastAPI + LangGraph
+# additional_contexts "app" = /Users/jizuz/WorkSpace/AI/YiBot（仓库根）
+# 排除规则：主 context（本目录）中的 app.dockerignore 作用于 "app" 命名上下文
+# （.venv / .git / __pycache__ 等不入镜像）
+# =============================================================================
+FROM python:3.13-slim
+ENV PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    TZ=Asia/Shanghai
+WORKDIR /app
+
+# 依赖层先行（版本固化自 YiBot/.venv pip freeze —— 仓内无 lockfile，
+# 本文件是依赖版本的唯一固化点，升级依赖须同步更新）
+COPY yibot-requirements.txt /tmp/yibot-requirements.txt
+RUN pip install --no-cache-dir -r /tmp/yibot-requirements.txt
+
+# 应用代码 + 入口脚本（bootstrap 共享卷 /shared 由 compose 挂载，非 root 只读）
+COPY --from=app . ./
+COPY yibot-entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh \
+    && addgroup --system --gid 10001 yibot \
+    && adduser --system --uid 10001 --ingroup yibot --home /app yibot \
+    && mkdir -p /shared \
+    && chown yibot:yibot /entrypoint.sh
+
+USER yibot
+EXPOSE 6500
+ENTRYPOINT ["/entrypoint.sh"]

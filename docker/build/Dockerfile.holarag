@@ -1,0 +1,31 @@
+# =============================================================================
+# HolaRAG rag-web（RAG 引擎，6300）
+# additional_contexts "app" = /Users/jizuz/WorkSpace/AI/HolaRAG（多模块仓：
+# common / rag-core / rag-mq / rag-web，根 pom modules 全列 → 四目录全拷）
+# =============================================================================
+FROM maven:3.9-eclipse-temurin-17 AS builder
+WORKDIR /build
+COPY --from=app pom.xml ./
+COPY --from=app common ./common
+COPY --from=app rag-core ./rag-core
+COPY --from=app rag-mq ./rag-mq
+COPY --from=app rag-web ./rag-web
+# 只构建 rag-web 及其依赖模块（-am 会带上 common/rag-core/rag-mq）
+RUN --mount=type=cache,target=/root/.m2 mvn -q -pl :hola-rag-web -am package -DskipTests
+
+FROM eclipse-temurin:17-jre-jammy AS layers
+WORKDIR /work
+COPY --from=builder /build/rag-web/target/*.jar application.jar
+RUN java -Djarmode=layertools -jar application.jar extract
+
+FROM eclipse-temurin:17-jre-jammy
+RUN addgroup --system --gid 10001 app \
+    && adduser --system --uid 10001 --ingroup app --home /app app
+WORKDIR /app
+COPY --from=layers /work/dependencies/ ./
+COPY --from=layers /work/spring-boot-loader/ ./
+COPY --from=layers /work/snapshot-dependencies/ ./
+COPY --from=layers /work/application/ ./
+USER app
+EXPOSE 6300
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]

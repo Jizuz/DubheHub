@@ -21,8 +21,8 @@ set -e
 #   all    —— add + switch。
 PHASE="${PHASE:-add}"
 
-ADMIN=http://127.0.0.1:6082/apisix/admin
-KEY=edd1c9f034335f136f87ad84b625c8f1
+ADMIN="${ADMIN_URL:-http://127.0.0.1:6082/apisix/admin}"
+KEY="${ADMIN_KEY:-edd1c9f034335f136f87ad84b625c8f1}"
 CP_URL="${CP_URL:-http://host.docker.internal:6090}"
 INTERNAL_TOKEN="${INTERNAL_TOKEN:?INTERNAL_TOKEN 必须提供}"
 JWT_SECRET="${JWT_SECRET:?JWT_SECRET(根密钥 K) 必须提供}"
@@ -45,7 +45,9 @@ CORS_PLUGIN='"cors": {
       "expose_headers": "X-Trace-Id",
       "max_age": 3600
     },'
-YIBOT_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"host.docker.internal","port":6500,"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
+YIBOT_HOST="${YIBOT_HOST:-host.docker.internal}"
+YIBOT_PORT="${YIBOT_PORT:-6500}"
+YIBOT_UPSTREAM='{"type":"roundrobin","nodes":[{"host":"'"$YIBOT_HOST"'","port":'"$YIBOT_PORT"',"weight":1}],"timeout":{"connect":3,"send":60,"read":300}}'
 # 用户中心：Nacos discovery 多实例分流（design D10——用户中心多实例，网关按服务名发现）
 # 默认走 Nacos discovery（多实例分流与摘除）；本地联调（无 Nacos）可用
 # USER_CENTER_UPSTREAM 环境变量覆盖为静态节点。

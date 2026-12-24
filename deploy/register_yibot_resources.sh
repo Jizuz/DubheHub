@@ -80,7 +80,7 @@ echo "==== ④ agent-token 签发（服务身份，scopes 为服务模式通配�
 post /internal/agent/token "{
   \"agentId\": \"${AGENT_ID}\",
   \"scopes\": [\"weather:*:read\", \"rights:*:read\", \"rights:*:write\", \"store:*:read\", \"kb:*:read\"],
-  \"ttlMinutes\": 1440}"
+  \"ttlMinutes\": ${AGENT_TOKEN_TTL_MINUTES:-1440}}"
 
 cat <<'EOF'
 

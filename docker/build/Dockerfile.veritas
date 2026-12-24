@@ -1,0 +1,32 @@
+# =============================================================================
+# veritas（指标服务端，6210）
+# additional_contexts "app" = /Users/jizuz/WorkSpace/JAVA/work/veritas
+# 模板沿用仓内 Dockerfile（任务 21）：分层 jar + 非 root + prod 日志目录
+# （logback-spring.xml prod 段 FILE appender 落盘 /var/log/veritas）
+# =============================================================================
+FROM maven:3.9-eclipse-temurin-17 AS builder
+WORKDIR /build
+COPY --from=app pom.xml ./
+RUN --mount=type=cache,target=/root/.m2 mvn -q dependency:go-offline -DskipTests || true
+COPY --from=app src ./src
+RUN --mount=type=cache,target=/root/.m2 mvn -q package -DskipTests
+
+FROM eclipse-temurin:17-jre-jammy AS layers
+WORKDIR /work
+# 本仓 pom 设有 <finalName>veritas</finalName>
+COPY --from=builder /build/target/veritas.jar application.jar
+RUN java -Djarmode=layertools -jar application.jar extract
+
+FROM eclipse-temurin:17-jre-jammy
+RUN addgroup --system --gid 10001 veritas \
+    && adduser --system --uid 10001 --ingroup veritas --home /app veritas
+WORKDIR /app
+COPY --from=layers /work/dependencies/ ./
+COPY --from=layers /work/spring-boot-loader/ ./
+COPY --from=layers /work/snapshot-dependencies/ ./
+COPY --from=layers /work/application/ ./
+# prod FILE appender 落盘目录（非 root 可写）
+RUN mkdir -p /var/log/veritas && chown -R veritas:veritas /var/log/veritas
+USER veritas
+EXPOSE 6210
+ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS org.springframework.boot.loader.launch.JarLauncher"]
